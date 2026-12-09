@@ -390,6 +390,7 @@ fun ZanQyzmetiApp() {
                             },
                             onLogout = { ApiClient.token = null; user = null; requests = emptyList(); statusText = "" },
                             onDeleteDocument = { id -> ApiClient.call("DELETE", "/api/profile-documents/$id", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onDeleteAvatar = { ApiClient.call("DELETE", "/api/profile/avatar", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onDeleteAccount = { password -> ApiClient.call("DELETE", "/api/account", JSONObject().put("password", password), onSuccess = { ApiClient.token = null; user = null; statusText = it.optString("message") }, onError = ::notifyError) },
                             busy = busy
                         )
@@ -642,7 +643,10 @@ private fun RequestsScreen(
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
     onConfirmCompletion: (JSONObject) -> Unit,
-    busy: Boolean
+    busy: Boolean,
+    onDeleteDocument: (String) -> Unit,
+    onDeleteAvatar: () -> Unit,
+    onDeleteAccount: (String) -> Unit
 ) {
     val role = user.optString("role")
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -940,6 +944,8 @@ private fun ProfileScreen(
         }
     }
     var uploadStatus by remember { mutableStateOf("") }
+    var showDeleteAccount by remember { mutableStateOf(false) }
+    var deletePassword by remember { mutableStateOf("") }
     var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -1031,6 +1037,7 @@ private fun ProfileScreen(
                     OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/jpeg", "image/png")) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Добавить / изменить фото профиля")
                     }
+                    if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") TextButton(onClick = onDeleteAvatar, modifier = Modifier.fillMaxWidth()) { Text("Удалить фото профиля", color = Red) }
                     Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
@@ -1102,9 +1109,13 @@ private fun ProfileScreen(
                                 if (url.startsWith("https://")) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }, onError = {})
                         }) { Text("Открыть") }
+                        TextButton(onClick = { onDeleteDocument(doc.optString("id")) }) { Text("Удалить", color = Red) }
                     }
                 }
             }
+        }
+        item {
+            OutlinedButton(onClick = { showDeleteAccount = true }, modifier = Modifier.fillMaxWidth()) { Text("Удалить мой профиль", color = Red) }
         }
         item {
             OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
@@ -1113,6 +1124,20 @@ private fun ProfileScreen(
                 Text("Выйти из аккаунта")
             }
         }
+    }
+    if (showDeleteAccount) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccount = false; deletePassword = "" },
+            title = { Text("Удаление профиля") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Профиль будет деактивирован, личные данные обезличены. Договоры и история услуг сохранятся. Для подтверждения введите пароль.")
+                    OutlinedTextField(deletePassword, { deletePassword = it }, label = { Text("Ваш пароль") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                }
+            },
+            confirmButton = { Button(onClick = { onDeleteAccount(deletePassword); showDeleteAccount = false; deletePassword = "" }, enabled = deletePassword.isNotBlank()) { Text("Подтвердить удаление") } },
+            dismissButton = { TextButton(onClick = { showDeleteAccount = false; deletePassword = "" }) { Text("Отмена") } }
+        )
     }
 }
 
