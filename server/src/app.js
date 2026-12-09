@@ -114,7 +114,7 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
      FROM consultant_profiles cp
      JOIN users u ON u.id = cp.user_id
      LEFT JOIN chambers c ON c.id = cp.chamber_id
-     WHERE u.status = 'ACTIVE' AND cp.verification_status = 'VERIFIED'
+     WHERE u.status = 'ACTIVE' AND (cp.verification_status = 'VERIFIED' OR cp.membership_status = 'ACTIVE')
      ORDER BY u.full_name`
   );
   res.json({ consultants: result.rows });
@@ -146,9 +146,193 @@ app.get('/api/chambers', asyncRoute(async (_req, res) => {
   const result = await pool.query(
     `SELECT id, name, region, phone, email, registry_number, registry_verified,
             registry_source, registry_checked_at
-     FROM chambers WHERE status = 'ACTIVE' ORDER BY name`
+     FROM chambers WHERE status <> 'INACTIVE' ORDER BY name`
   );
   res.json({ chambers: result.rows });
+}));
+
+
+app.post('/api/consultants/me/chamber-request', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+  const chamberId = req.body?.chamberId;
+  if (typeof chamberId !== 'string' || !/^[0-9a-f-]{36}$/i.test(chamberId)) {
+    return res.status(400).json({ error: 'INVALID_CHAMBER', message: 'Выберите палату.' });
+  }
+  const profile = await pool.query(
+    'SELECT chamber_id, membership_status FROM consultant_profiles WHERE user_id = $1',
+    [req.user.id]
+  );
+  if (!profile.rows[0]) return res.status(404).json({ error: 'PROFILE_NOT_FOUND' });
+  if (profile.rows[0].membership_status === 'ACTIVE') {
+    return res.status(409).json({ error: 'ALREADY_MEMBER', message: 'У вас уже подтверждено членство в палате.' });
+  }
+  const chamber = await pool.query("SELECT id, name, status, registry_verified FROM chambers WHERE id = $1 AND status <> 'INACTIVE'", [chamberId]);
+  if (!chamber.rows[0]) return res.status(404).json({ error: 'CHAMBER_NOT_FOUND', message: 'Палата не найдена или неактивна.' });
+  const result = await inTransaction(async (client) => {
+    const membership = await client.query(
+      `INSERT INTO chamber_memberships(chamber_id, consultant_id, initiated_by, status)
+       VALUES($1,$2,$2,'REQUESTED')
+       ON CONFLICT(chamber_id, consultant_id) DO UPDATE SET
+         initiated_by = EXCLUDED.initiated_by, status = 'REQUESTED',
+         message = NULL, decision_note = NULL, decided_by = NULL, updated_at = NOW()
+       WHERE chamber_memberships.status IN ('REJECTED','REQUESTED')
+       RETURNING id, chamber_id, consultant_id, status, created_at`,
+      [chamberId, req.user.id]
+    );
+    if (!membership.rows[0]) throw Object.assign(new Error('Для этой палаты уже существует приглашение или подтверждённое членство.'), { statusCode: 409 });
+    await client.query(
+      "UPDATE consultant_profiles SET membership_status = 'REQUESTED', updated_at = NOW() WHERE user_id = $1",
+      [req.user.id]
+    );
+    return membership.rows[0];
+  });
+  await audit(req.user.id, 'CHAMBER_MEMBERSHIP_REQUESTED', 'CHAMBER_MEMBERSHIP', result.id, { chamberId });
+  res.status(201).json({ membership: result, chamber: chamber.rows[0], message: 'Заявка на вступление направлена в палату.' });
+}));
+
+app.get('/api/consultants/me/chamber-membership', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+  const result = await pool.query(
+    `SELECT m.id, m.status, m.message, m.decision_note, m.created_at, m.updated_at,
+            c.id AS chamber_id, c.name AS chamber_name, c.region, c.registry_verified,
+            c.registry_number
+     FROM chamber_memberships m JOIN chambers c ON c.id = m.chamber_id
+     WHERE m.consultant_id = $1 ORDER BY m.updated_at DESC LIMIT 20`,
+    [req.user.id]
+  );
+  res.json({ memberships: result.rows });
+}));
+
+app.get('/api/chamber/memberships', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const result = await pool.query(
+    `SELECT m.id, m.status, m.message, m.created_at, m.updated_at,
+            u.id AS consultant_id, u.full_name, u.phone,
+            cp.registration_number, cp.region, cp.experience_years, cp.specialties,
+            cp.verification_status, cp.membership_status
+     FROM chamber_memberships m
+     JOIN users u ON u.id = m.consultant_id
+     LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
+     WHERE m.chamber_id = $1 ORDER BY
+       CASE m.status WHEN 'REQUESTED' THEN 0 WHEN 'INVITED' THEN 1 WHEN 'ACTIVE' THEN 2 ELSE 3 END,
+       m.created_at DESC`,
+    [req.user.chamber_id]
+  );
+  res.json({ memberships: result.rows });
+}));
+
+app.get('/api/chamber/consultants', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  if (query.length < 2) return res.json({ consultants: [] });
+  const result = await pool.query(
+    `SELECT u.id, u.full_name, u.phone, cp.region, cp.registration_number,
+            cp.experience_years, cp.specialties, cp.membership_status
+     FROM users u JOIN consultant_profiles cp ON cp.user_id = u.id
+     WHERE u.role = 'CONSULTANT' AND u.status = 'ACTIVE'
+       AND (u.full_name ILIKE $1 OR u.phone ILIKE $1)
+       AND NOT EXISTS (
+         SELECT 1 FROM chamber_memberships m
+         WHERE m.chamber_id = $2 AND m.consultant_id = u.id
+           AND m.status IN ('REQUESTED','INVITED','ACTIVE')
+       )
+     ORDER BY u.full_name LIMIT 30`,
+    [`%${query}%`, req.user.chamber_id]
+  );
+  res.json({ consultants: result.rows });
+}));
+
+app.post('/api/chamber/memberships/invite', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const consultantId = req.body?.consultantId;
+  if (typeof consultantId !== 'string' || !/^[0-9a-f-]{36}$/i.test(consultantId)) {
+    return res.status(400).json({ error: 'INVALID_CONSULTANT', message: 'Выберите консультанта.' });
+  }
+  const consultant = await pool.query(
+    "SELECT id FROM users WHERE id = $1 AND role = 'CONSULTANT' AND status = 'ACTIVE'",
+    [consultantId]
+  );
+  if (!consultant.rows[0]) return res.status(404).json({ error: 'CONSULTANT_NOT_FOUND' });
+  const result = await pool.query(
+    `INSERT INTO chamber_memberships(chamber_id, consultant_id, initiated_by, status)
+     VALUES($1,$2,$3,'INVITED')
+     ON CONFLICT(chamber_id, consultant_id) DO UPDATE SET
+       initiated_by = EXCLUDED.initiated_by, status = 'INVITED',
+       message = NULL, decision_note = NULL, decided_by = NULL, updated_at = NOW()
+     WHERE chamber_memberships.status IN ('REJECTED')
+     RETURNING id, status, consultant_id`,
+    [req.user.chamber_id, consultantId, req.user.id]
+  );
+  if (!result.rows[0]) return res.status(409).json({ error: 'MEMBERSHIP_EXISTS', message: 'По этому консультанту уже есть заявка или приглашение.' });
+  await pool.query("UPDATE consultant_profiles SET membership_status = 'INVITED', updated_at = NOW() WHERE user_id = $1", [consultantId]);
+  await audit(req.user.id, 'CHAMBER_MEMBERSHIP_INVITED', 'CHAMBER_MEMBERSHIP', result.rows[0].id, { consultantId });
+  res.status(201).json({ membership: result.rows[0], message: 'Приглашение отправлено консультанту.' });
+}));
+
+app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const decision = req.body?.decision;
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 1000) : '';
+  if (!['ACCEPT','REJECT'].includes(decision)) return res.status(400).json({ error: 'INVALID_DECISION' });
+  const result = await inTransaction(async (client) => {
+    const found = await client.query(
+      'SELECT id, consultant_id, status FROM chamber_memberships WHERE id = $1 AND chamber_id = $2 FOR UPDATE',
+      [req.params.id, req.user.chamber_id]
+    );
+    const row = found.rows[0];
+    if (!row || !['REQUESTED','INVITED'].includes(row.status)) return null;
+    const next = decision === 'ACCEPT' ? 'ACTIVE' : 'REJECTED';
+    await client.query(
+      'UPDATE chamber_memberships SET status = $2, decision_note = NULLIF($3, \'\'), decided_by = $4, updated_at = NOW() WHERE id = $1',
+      [row.id, next, note, req.user.id]
+    );
+    if (decision === 'ACCEPT') {
+      await client.query(
+        "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1",
+        [row.consultant_id, req.user.chamber_id]
+      );
+    } else {
+      await client.query(
+        "UPDATE consultant_profiles SET membership_status = 'REJECTED', updated_at = NOW() WHERE user_id = $1 AND chamber_id IS DISTINCT FROM $2",
+        [row.consultant_id, req.user.chamber_id]
+      );
+    }
+    return { id: row.id, consultantId: row.consultant_id, status: next };
+  });
+  if (!result) return res.status(404).json({ error: 'MEMBERSHIP_NOT_FOUND', message: 'Ожидающая заявка или приглашение не найдены.' });
+  await audit(req.user.id, 'CHAMBER_MEMBERSHIP_DECIDED', 'CHAMBER_MEMBERSHIP', result.id, { status: result.status });
+  res.json({ membership: result, message: result.status === 'ACTIVE' ? 'Членство подтверждено палатой.' : 'Заявка отклонена.' });
+}));
+
+app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+  const accept = req.body?.accept;
+  if (typeof accept !== 'boolean') return res.status(400).json({ error: 'INVALID_DECISION' });
+  const result = await inTransaction(async (client) => {
+    const found = await client.query(
+      "SELECT id, chamber_id, status FROM chamber_memberships WHERE id = $1 AND consultant_id = $2 AND status = 'INVITED' FOR UPDATE",
+      [req.params.id, req.user.id]
+    );
+    const row = found.rows[0];
+    if (!row) return null;
+    const next = accept ? 'ACTIVE' : 'REJECTED';
+    await client.query(
+      'UPDATE chamber_memberships SET status = $2, decided_by = $3, updated_at = NOW() WHERE id = $1',
+      [row.id, next, req.user.id]
+    );
+    if (accept) {
+      await client.query(
+        "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1",
+        [req.user.id, row.chamber_id]
+      );
+    } else {
+      await client.query(
+        "UPDATE consultant_profiles SET membership_status = 'REJECTED', updated_at = NOW() WHERE user_id = $1 AND chamber_id IS DISTINCT FROM $2",
+        [req.user.id, row.chamber_id]
+      );
+    }
+    return { id: row.id, status: next, chamberId: row.chamber_id };
+  });
+  if (!result) return res.status(404).json({ error: 'INVITATION_NOT_FOUND' });
+  await audit(req.user.id, 'CONSULTANT_CHAMBER_INVITATION_DECIDED', 'CHAMBER_MEMBERSHIP', result.id, { status: result.status });
+  res.json({ membership: result, message: result.status === 'ACTIVE' ? 'Приглашение принято. Членство подтверждено.' : 'Приглашение отклонено.' });
 }));
 
 app.post('/api/requests', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
