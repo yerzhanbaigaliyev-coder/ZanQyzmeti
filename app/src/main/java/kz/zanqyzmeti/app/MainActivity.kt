@@ -699,6 +699,13 @@ private fun RequestsScreen(
     busy: Boolean
 ) {
     val role = user.optString("role")
+    var showHistory by remember { mutableStateOf(false) }
+    val isCompleted: (JSONObject) -> Boolean = { item ->
+        item.optString("completion_status") == "CONFIRMED" || item.optString("agreement_status") == "COMPLETED"
+    }
+    val historyRequests = requests.filter(isCompleted)
+    val activeRequests = requests.filterNot(isCompleted)
+    val visibleRequests = if (showHistory) historyRequests else activeRequests
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -710,14 +717,23 @@ private fun RequestsScreen(
         if (role == "CLIENT") {
             Button(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("＋ Создать заявку") }
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (showHistory) {
+                OutlinedButton(onClick = { showHistory = false }, modifier = Modifier.weight(1f)) { Text("Текущие (\${activeRequests.size})") }
+                Button(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (\${historyRequests.size})") }
+            } else {
+                Button(onClick = { showHistory = false }, modifier = Modifier.weight(1f)) { Text("Текущие (\${activeRequests.size})") }
+                OutlinedButton(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (\${historyRequests.size})") }
+            }
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (requests.isEmpty()) {
+        if (visibleRequests.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (role == "CONSULTANT") "Пока нет открытых или принятых заказов." else "Пока нет заявок.", color = Color.Gray)
+                Text(if (showHistory) "Завершённых услуг пока нет." else if (role == "CONSULTANT") "Пока нет открытых или принятых заказов." else "Пока нет текущих заявок.", color = Color.Gray)
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(requests, key = { it.optString("id") }) { item ->
+                items(visibleRequests, key = { it.optString("id") }) { item ->
                     RequestCard(
                         item = item,
                         role = role,
