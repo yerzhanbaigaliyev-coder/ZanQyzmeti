@@ -646,7 +646,7 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
     }
     const next = decision === 'ACCEPT' ? 'ACTIVE' : 'REJECTED';
     await client.query(
-      'UPDATE chamber_memberships SET status = $2, decision_note = NULLIF($3, \'\'), decided_by = $4, updated_at = NOW() WHERE id = $1',
+      'UPDATE chamber_memberships SET status = $2, accepted_at = CASE WHEN $2 = \'ACTIVE\' THEN COALESCE(accepted_at,NOW()) ELSE accepted_at END, decision_note = NULLIF($3, \'\'), decided_by = $4, updated_at = NOW() WHERE id = $1',
       [row.id, next, note, req.user.id]
     );
     if (decision === 'ACCEPT') {
