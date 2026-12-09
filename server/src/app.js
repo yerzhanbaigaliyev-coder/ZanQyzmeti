@@ -110,7 +110,7 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, cp.region, cp.experience_years, cp.specialties, cp.bio,
-            cp.registration_number, c.name AS chamber_name, c.registry_verified
+            cp.registration_number, cp.membership_status, c.name AS chamber_name, c.registry_verified
      FROM consultant_profiles cp
      JOIN users u ON u.id = cp.user_id
      LEFT JOIN chambers c ON c.id = cp.chamber_id
