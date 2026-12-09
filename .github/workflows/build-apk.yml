@@ -67,7 +67,7 @@ jobs:
           cache-provider: basic
       - name: Build debug APK
         env:
-          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          API_BASE_URL: ${{ vars.API_BASE_URL || 'https://zanqyzmeti-api.onrender.com' }}
         run: gradle :app:assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v6
