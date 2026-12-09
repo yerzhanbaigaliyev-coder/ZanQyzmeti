@@ -149,6 +149,11 @@ fun ZanQyzmetiApp() {
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
+    fun notifyError(message: String) {
+        busy = false
+        statusText = message
+    }
+
     fun loadProfileDocuments(ownerId: String, title: String) {
         if (ownerId.isBlank() || ownerId == "null") return
         ApiClient.call("GET", "/api/profiles/$ownerId/documents", onSuccess = {
@@ -156,11 +161,6 @@ fun ZanQyzmetiApp() {
             documentsOwner = ownerId
             documentsTitle = title
         }, onError = ::notifyError)
-    }
-
-    fun notifyError(message: String) {
-        busy = false
-        statusText = message
     }
 
     fun reload() {
