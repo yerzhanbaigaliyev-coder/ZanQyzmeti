@@ -480,6 +480,13 @@ fun ZanQyzmetiApp() {
                     onAttach = { name, mime, base64 -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages/attachment", JSONObject().put("name",name).put("mimeType",mime).put("base64",base64), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
                     onDismiss = { chatRequest = null })
             }
+            extensionRequest?.let { request ->
+                ExtensionDialog(request = request, onDismiss = { extensionRequest = null }, onSubmit = { body ->
+                    ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/extensions", body,
+                        onSuccess = { extensionRequest = null; statusText = it.optString("message"); reload() },
+                        onError = ::notifyError)
+                })
+            }
             selectedRequest?.let { request ->
                 ProposalsDialog(
                     request = request,
@@ -643,6 +650,8 @@ private fun RequestsScreen(
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
     onConfirmCompletion: (JSONObject) -> Unit,
+    onExtend: (JSONObject) -> Unit,
+    onRespondExtension: (String,String) -> Unit,
     busy: Boolean
 ) {
     val role = user.optString("role")
@@ -677,7 +686,9 @@ private fun RequestsScreen(
                         onViewDocuments = { onViewDocuments(item) },
                         onChat = { onChat(item) },
                         onComplete = { onComplete(item) },
-                        onConfirmCompletion = { onConfirmCompletion(item) }
+                        onConfirmCompletion = { onConfirmCompletion(item) },
+                        onExtend = { onExtend(item) },
+                        onRespondExtension = onRespondExtension
                     )
                 }
             }
@@ -698,7 +709,9 @@ private fun RequestCard(
     onViewDocuments: () -> Unit,
     onChat: () -> Unit,
     onComplete: () -> Unit,
-    onConfirmCompletion: () -> Unit
+    onConfirmCompletion: () -> Unit,
+    onExtend: () -> Unit,
+    onRespondExtension: (String,String) -> Unit
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -710,6 +723,22 @@ private fun RequestCard(
             Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
             Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
+            val deadline = item.optString("agreement_deadline_at")
+            if (deadline.isNotBlank() && deadline != "null" && item.optString("agreement_status") == "ACTIVE") {
+                Text(deadlineRemaining(deadline), color = if (deadlineRemaining(deadline) == "Срок истёк") Red else Blue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                val extensionId = item.optString("pending_extension_id")
+                if (extensionId.isNotBlank() && extensionId != "null") {
+                    Text("Запрос на продление до: ${item.optString("proposed_deadline")}", color = Navy, fontSize = 11.sp)
+                    Text("Причина: ${item.optString("extension_reason")}", color = Color.Gray, fontSize = 11.sp)
+                    val currentUserId = if (role == "CLIENT") item.optString("client_id") else item.optString("assigned_consultant_id")
+                    if (item.optString("extension_requested_by") != currentUserId) {
+                        OutlinedButton(onClick = { onRespondExtension(extensionId,"ACCEPT") }, modifier = Modifier.fillMaxWidth()) { Text("Согласиться с продлением") }
+                        TextButton(onClick = { onRespondExtension(extensionId,"REJECT") }, modifier = Modifier.fillMaxWidth()) { Text("Отклонить продление") }
+                    } else Text("Ожидается согласие второй стороны.", color = Color.Gray, fontSize = 11.sp)
+                } else {
+                    OutlinedButton(onClick = onExtend, modifier = Modifier.fillMaxWidth()) { Text("Запросить продление срока") }
+                }
+            }
             if (role == "CONSULTANT" && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 Text(if (item.optString("status") == "CLOSED") "Заказ завершён" else "Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с клиентом") }
@@ -1139,6 +1168,31 @@ private fun ProfileScreen(
             dismissButton = { TextButton(onClick = { showDeleteAccount = false; deletePassword = "" }) { Text("Отмена") } }
         )
     }
+}
+
+
+@Composable
+private fun ExtensionDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit: (JSONObject) -> Unit) {
+    var days by remember { mutableStateOf("3") }
+    var reason by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Продление срока услуги") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Действующий срок: "+request.optString("agreement_deadline_at"), color = Navy, fontSize = 12.sp)
+                OutlinedTextField(days, { days = it.filter(Char::isDigit).take(3) }, label = { Text("Продлить на сколько дней?") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(reason, { reason = it }, label = { Text("Причина продления") }, minLines = 3)
+                Text("Новая дата будет применена только после согласия второй стороны.", color = Color.Gray, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                onSubmit(JSONObject().put("proposedDeadline", isoDate(days.toLong())).put("reason", reason.trim()))
+            }, enabled = (days.toIntOrNull() ?: 0) in 1..365 && reason.trim().length >= 10) { Text("Отправить запрос") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
 }
 
 @Composable
