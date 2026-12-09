@@ -605,7 +605,7 @@ fun ZanQyzmetiApp() {
                     request=item, events=timelineEvents,
                     onRefresh={ApiClient.call("GET","/api/requests/${item.optString("id")}/timeline",onSuccess={timelineEvents=it.optJSONArray("events").objects()},onError=::notifyError)},
                     onAdd={title,details -> ApiClient.call("POST","/api/requests/${item.optString("id")}/timeline",JSONObject().put("title",title).put("details",details),
-                        onSuccess={timelineEvents=timelineEvents+it.optJSONObject("event");statusText="Событие добавлено."},onError=::notifyError)},
+                        onSuccess={it.optJSONObject("event")?.let { event -> timelineEvents=timelineEvents+event };statusText="Событие добавлено."},onError=::notifyError)},
                     onDismiss={timelineRequest=null}
                 )
             }
