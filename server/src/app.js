@@ -395,19 +395,17 @@ async function chamberConsultantPair(chamberId, consultantId) {
   return result.rows.length > 0;
 }
 app.get('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async (req,res) => {
-  const chamberId=req.user.role==='CHAMBER'?req.user.chamber_id:null;
+  const chamberId=req.user.role==='CHAMBER' ? req.user.chamber_id :
+    req.user.role==='CONSULTANT' ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
   const consultantId=req.params.id;
-  const allowed=req.user.role==='CHAMBER'
-    ? await chamberConsultantPair(chamberId,consultantId)
-    : req.user.role==='CONSULTANT' && req.user.id===consultantId
-      ? await chamberConsultantPair(req.user.chamber_id,consultantId)
-      : false;
+  const allowed=(req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId)) &&
+    await chamberConsultantPair(chamberId,consultantId);
   if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Переписка доступна только палате и её действующему члену.'});
   const result=await pool.query(
     `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,u.role AS sender_role
      FROM chamber_consultant_messages m JOIN users u ON u.id=m.sender_id
      WHERE m.chamber_id=$1 AND m.consultant_id=$2 ORDER BY m.created_at ASC LIMIT 500`,
-    [req.user.role==='CHAMBER'?chamberId:req.user.chamber_id,consultantId]
+    [chamberId,consultantId]
   );
   res.json({messages:result.rows});
 }));
@@ -415,9 +413,10 @@ app.post('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async 
   const body=typeof req.body?.body==='string'?req.body.body.trim():'';
   if(!body || body.length>5000) return res.status(400).json({error:'INVALID_MESSAGE',message:'Сообщение должно содержать от 1 до 5000 символов.'});
   const consultantId=req.params.id;
-  const chamberId=req.user.role==='CHAMBER'?req.user.chamber_id:req.user.chamber_id;
-  const allowed=await chamberConsultantPair(chamberId,consultantId) &&
-    (req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId));
+  const chamberId=req.user.role==='CHAMBER' ? req.user.chamber_id :
+    req.user.role==='CONSULTANT' ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
+  const allowed=(req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId)) &&
+    await chamberConsultantPair(chamberId,consultantId);
   if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Нет доступа к этой переписке.'});
   const saved=await pool.query(
     'INSERT INTO chamber_consultant_messages(chamber_id,consultant_id,sender_id,body) VALUES($1,$2,$3,$4) RETURNING id,sender_id,body,created_at',
@@ -427,8 +426,8 @@ app.post('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async 
     ? [consultantId]
     : (await pool.query("SELECT id FROM users WHERE role='CHAMBER' AND chamber_id=$1 AND status='ACTIVE'",[chamberId])).rows.map(x=>x.id);
   for(const recipient of recipientIds) await pool.query(
-    "INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'CHAMBER_DIRECT_MESSAGE','Сообщение от палаты',$2,'CONSULTANT',$3)",
-    [recipient,body.slice(0,180),consultantId]
+    "INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'CHAMBER_DIRECT_MESSAGE',$2,$3,'CONSULTANT',$4)",
+    [recipient,req.user.role==='CHAMBER'?'Сообщение от палаты':'Сообщение от юриста',body.slice(0,180),consultantId]
   );
   res.status(201).json({message:saved.rows[0]});
 }));
