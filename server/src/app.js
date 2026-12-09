@@ -829,6 +829,11 @@ app.post('/api/requests', requireAuth, requireRole('CLIENT'), asyncRoute(async (
     [req.user.id, data.title, data.description, data.category, data.budgetMin ?? null,
       data.budgetMax ?? null, data.region ?? null, data.serviceFormat]
   );
+  await pool.query(
+    `INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
+     VALUES($1,$2,'CREATED','Заявка создана','Клиент разместил заявку в приложении.')`,
+    [result.rows[0].id,req.user.id]
+  );
   await audit(req.user.id, 'REQUEST_CREATED', 'SERVICE_REQUEST', result.rows[0].id);
   res.status(201).json({ request: result.rows[0] });
 }));
@@ -1564,6 +1569,11 @@ app.patch('/api/completions/:id/confirm', requireAuth, asyncRoute(async (req, re
 app.post('/api/agreements/:id/review', requireAuth, asyncRoute(async (req, res) => {
   const rating = Number(req.body?.rating);
   const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0,2000) : '';
+  const score = key => req.body?.[key] === undefined || req.body?.[key] === null ? null : Number(req.body[key]);
+  const qualityScore=score('qualityScore'), deadlineScore=score('deadlineScore'),
+    communicationScore=score('communicationScore'), resultScore=score('resultScore');
+  if ([qualityScore,deadlineScore,communicationScore,resultScore].some(v=>v!==null&&(!Number.isInteger(v)||v<0||v>10)))
+    return res.status(400).json({error:'INVALID_DIMENSION_SCORE',message:'Каждый дополнительный показатель должен быть целым числом от 0 до 10.'});
   if (!Number.isInteger(rating) || rating < 0 || rating > 10) return res.status(400).json({ error: 'INVALID_RATING', message: 'Оценка должна быть целым числом от 0 до 10.' });
   const agreement = await pool.query(
     `SELECT sa.request_id, sa.client_id, sa.consultant_id, sc.status AS completion_status
@@ -1575,12 +1585,14 @@ app.post('/api/agreements/:id/review', requireAuth, asyncRoute(async (req, res) 
   }
   const subjectId = req.user.id === a.client_id ? a.consultant_id : a.client_id;
   const result = await pool.query(
-    `INSERT INTO service_reviews(request_id, reviewer_id, subject_id, rating, comment)
-     VALUES($1,$2,$3,$4,$5)
+    `INSERT INTO service_reviews(request_id, reviewer_id, subject_id, rating, comment, quality_score, deadline_score, communication_score, result_score)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
      ON CONFLICT(request_id, reviewer_id) DO UPDATE
-       SET rating = EXCLUDED.rating, comment = EXCLUDED.comment
+       SET rating = EXCLUDED.rating, comment = EXCLUDED.comment,
+           quality_score=EXCLUDED.quality_score, deadline_score=EXCLUDED.deadline_score,
+           communication_score=EXCLUDED.communication_score, result_score=EXCLUDED.result_score
      RETURNING *`,
-    [a.request_id, req.user.id, subjectId, rating, comment]);
+    [a.request_id, req.user.id, subjectId, rating, comment, qualityScore, deadlineScore, communicationScore, resultScore]);
   await audit(req.user.id, 'SERVICE_REVIEW_CREATED', 'SERVICE_REVIEW', result.rows[0].id);
   res.status(201).json({ review: result.rows[0], message: 'Оценка и отзыв опубликованы в профиле.' });
 }));
