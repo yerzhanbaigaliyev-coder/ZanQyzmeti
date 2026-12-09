@@ -665,6 +665,7 @@ app.get('/api/chamber/memberships', requireAuth, requireRole('CHAMBER'), asyncRo
     `SELECT m.id, m.status, m.message, m.created_at, m.updated_at,
             u.id AS consultant_id, u.full_name, u.phone,
             cp.registration_number, cp.region, cp.experience_years, cp.specialties,
+            cp.office_address, cp.service_id_number, cp.public_status, cp.membership_accepted_at,
             cp.verification_status, cp.membership_status
      FROM chamber_memberships m
      JOIN users u ON u.id = m.consultant_id
