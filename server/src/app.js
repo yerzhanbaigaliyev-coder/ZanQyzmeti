@@ -1151,6 +1151,7 @@ app.use((error, _req, res, _next) => {
   }
   if (error?.code === '23505') return res.status(409).json({ error: 'DUPLICATE', message: 'Запись с такими данными уже существует.' });
   if (error?.code === '23503') return res.status(400).json({ error: 'INVALID_REFERENCE', message: 'Указанный объект не найден.' });
+  if (Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 600) return res.status(error.statusCode).json({ error: 'REQUEST_FAILED', message: error.message });
   console.error('API error:', error?.message || error);
   return res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Внутренняя ошибка сервера.' });
 });
