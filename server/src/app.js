@@ -544,7 +544,10 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
 
 app.get('/api/complaints/mine', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
   const result = await pool.query(
-    `SELECT c.id, c.subject, c.description, c.status, c.resolution, c.created_at,
+    `SELECT c.id, c.subject, c.description, c.status, c.resolution,
+            c.consultant_response, c.consultant_response_at, c.decision_outcome,
+            c.disciplinary_measure, c.corrective_action, c.response_due_at,
+            c.chamber_response_at, c.created_at,
             ch.name AS chamber_name, consultant.full_name AS consultant_name
      FROM complaints c
      JOIN chambers ch ON ch.id = c.chamber_id
@@ -553,6 +556,41 @@ app.get('/api/complaints/mine', requireAuth, requireRole('CLIENT'), asyncRoute(a
     [req.user.id]
   );
   res.json({ complaints: result.rows });
+}));
+
+app.get('/api/consultant/complaints', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+  const result = await pool.query(
+    `SELECT c.id, c.subject, c.description, c.status, c.consultant_response,
+            c.consultant_response_at, c.response_due_at, c.created_at,
+            ch.name AS chamber_name
+     FROM complaints c JOIN chambers ch ON ch.id = c.chamber_id
+     WHERE c.respondent_consultant_id = $1 ORDER BY c.created_at DESC`,
+    [req.user.id]
+  );
+  res.json({ complaints: result.rows });
+}));
+
+app.patch('/api/consultant/complaints/:id/response', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+  const response = typeof req.body?.response === 'string' ? req.body.response.trim() : '';
+  if (response.length < 10 || response.length > 8000) {
+    return res.status(400).json({ error: 'INVALID_RESPONSE', message: 'Ответ должен содержать от 10 до 8000 символов.' });
+  }
+  const result = await pool.query(
+    `UPDATE complaints SET consultant_response = $3, consultant_response_at = NOW(), updated_at = NOW()
+     WHERE id = $1 AND respondent_consultant_id = $2 AND status IN ('NEW','UNDER_REVIEW')
+     RETURNING id, consultant_response, consultant_response_at, status`,
+    [req.params.id, req.user.id, response]
+  );
+  if (!result.rows[0]) return res.status(404).json({ error: 'COMPLAINT_NOT_FOUND_OR_CLOSED', message: 'Жалоба не найдена, вам не принадлежит или уже завершена.' });
+  const client = await pool.query('SELECT client_id FROM complaints WHERE id = $1', [req.params.id]);
+  await pool.query(
+    `INSERT INTO app_notifications(user_id, type, title, body, entity_type, entity_id)
+     VALUES($1, 'CONSULTANT_RESPONSE', 'Юрист направил ответ по вашей жалобе',
+       'Ответ консультанта доступен в разделе «Мои жалобы».', 'COMPLAINT', $2)`,
+    [client.rows[0].client_id, req.params.id]
+  );
+  await audit(req.user.id, 'COMPLAINT_CONSULTANT_RESPONSE', 'COMPLAINT', req.params.id);
+  res.json({ complaint: result.rows[0], message: 'Ваш ответ направлен клиенту и палате.' });
 }));
 
 
@@ -605,7 +643,10 @@ app.get('/api/chamber/complaints', requireAuth, requireRole('CHAMBER'), asyncRou
     return res.status(403).json({ error: 'CHAMBER_NOT_LINKED', message: 'Учётная запись не привязана к палате.' });
   }
   const result = await pool.query(
-    `SELECT c.id, c.subject, c.description, c.status, c.resolution, c.created_at,
+    `SELECT c.id, c.subject, c.description, c.status, c.resolution,
+            c.consultant_response, c.consultant_response_at, c.decision_outcome,
+            c.disciplinary_measure, c.corrective_action, c.response_due_at,
+            c.chamber_response_at, c.created_at,
             u.full_name AS client_name, consultant.full_name AS consultant_name,
             c.respondent_consultant_id, c.request_id
      FROM complaints c
@@ -621,23 +662,85 @@ app.patch('/api/chamber/complaints/:id', requireAuth, requireRole('CHAMBER'), as
   if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
   const status = req.body?.status;
   const resolution = typeof req.body?.resolution === 'string' ? req.body.resolution.trim() : '';
+  const outcome = req.body?.decisionOutcome ?? null;
+  const measure = typeof req.body?.disciplinaryMeasure === 'string' ? req.body.disciplinaryMeasure.trim().slice(0,2000) : '';
+  const corrective = typeof req.body?.correctiveAction === 'string' ? req.body.correctiveAction.trim().slice(0,4000) : '';
   if (!['UNDER_REVIEW', 'RESOLVED', 'REJECTED'].includes(status)) {
     return res.status(400).json({ error: 'INVALID_STATUS', message: 'Недопустимый статус жалобы.' });
   }
   if (['RESOLVED', 'REJECTED'].includes(status) && resolution.length < 10) {
-    return res.status(400).json({ error: 'RESOLUTION_REQUIRED', message: 'Для завершения проверки укажите обоснование.' });
+    return res.status(400).json({ error: 'RESOLUTION_REQUIRED', message: 'Для завершения проверки укажите мотивированный ответ клиенту.' });
+  }
+  if (outcome && !['VIOLATION_CONFIRMED','NO_VIOLATION','CORRECTION_REQUIRED','REFERRED'].includes(outcome)) {
+    return res.status(400).json({ error: 'INVALID_OUTCOME', message: 'Укажите допустимый итог рассмотрения.' });
+  }
+  if (status === 'RESOLVED' && !outcome) {
+    return res.status(400).json({ error: 'OUTCOME_REQUIRED', message: 'Для завершения рассмотрения укажите итог проверки.' });
+  }
+  if (outcome === 'VIOLATION_CONFIRMED' && !measure && !corrective) {
+    return res.status(400).json({ error: 'ACTION_REQUIRED', message: 'Укажите применённую меру либо действие по устранению нарушения.' });
   }
   const result = await pool.query(
     `UPDATE complaints SET status = $3::varchar(20), resolution = NULLIF($4, ''),
-       reviewed_by = $5, reviewed_at = CASE WHEN $3::varchar(20) IN ('RESOLVED'::varchar, 'REJECTED'::varchar) THEN NOW() ELSE reviewed_at END,
+       decision_outcome = COALESCE($6, decision_outcome),
+       disciplinary_measure = COALESCE(NULLIF($7, ''), disciplinary_measure),
+       corrective_action = COALESCE(NULLIF($8, ''), corrective_action),
+       reviewed_by = $5,
+       reviewed_at = CASE WHEN $3::varchar(20) IN ('RESOLVED'::varchar, 'REJECTED'::varchar) THEN NOW() ELSE reviewed_at END,
+       chamber_response_at = CASE WHEN $3::varchar(20) IN ('RESOLVED'::varchar, 'REJECTED'::varchar) THEN NOW() ELSE chamber_response_at END,
        updated_at = NOW()
      WHERE id = $1 AND chamber_id = $2
-     RETURNING id, status, resolution, reviewed_at`,
-    [req.params.id, req.user.chamber_id, status, resolution, req.user.id]
+     RETURNING id, status, resolution, decision_outcome, disciplinary_measure,
+               corrective_action, chamber_response_at, response_due_at`,
+    [req.params.id, req.user.chamber_id, status, resolution, req.user.id, outcome, measure, corrective]
   );
   if (!result.rows[0]) return res.status(404).json({ error: 'NOT_FOUND', message: 'Жалоба не найдена в вашей палате.' });
-  await audit(req.user.id, 'COMPLAINT_STATUS_CHANGED', 'COMPLAINT', req.params.id, { status });
-  res.json({ complaint: result.rows[0] });
+  if (['RESOLVED','REJECTED'].includes(status)) {
+    const client = await pool.query('SELECT client_id, respondent_consultant_id FROM complaints WHERE id = $1', [req.params.id]);
+    await pool.query(
+      `INSERT INTO app_notifications(user_id, type, title, body, entity_type, entity_id)
+       VALUES($1, 'CHAMBER_DECISION', 'Палата направила ответ по жалобе',
+         'Результат проверки и принятые меры доступны в разделе «Мои жалобы».', 'COMPLAINT', $2)`,
+      [client.rows[0].client_id, req.params.id]
+    );
+    await pool.query(
+      `INSERT INTO app_notifications(user_id, type, title, body, entity_type, entity_id)
+       VALUES($1, 'CHAMBER_DECISION', 'Палата приняла решение по жалобе',
+         'Ознакомьтесь с результатом дисциплинарного рассмотрения.', 'COMPLAINT', $2)`,
+      [client.rows[0].respondent_consultant_id, req.params.id]
+    );
+  }
+  await audit(req.user.id, 'COMPLAINT_STATUS_CHANGED', 'COMPLAINT', req.params.id, { status, outcome });
+  res.json({ complaint: result.rows[0], message: 'Результат рассмотрения сохранён. Клиент и консультант уведомлены.' });
+}));
+
+app.get('/api/chamber/complaint-policy', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const result = await pool.query(
+    'SELECT complaint_review_days, complaint_review_basis FROM chambers WHERE id = $1',
+    [req.user.chamber_id]
+  );
+  res.json({ policy: result.rows[0] });
+}));
+
+app.patch('/api/chamber/complaint-policy', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const days = Number(req.body?.reviewDays);
+  const basis = typeof req.body?.basis === 'string' ? req.body.basis.trim() : '';
+  if (!Number.isInteger(days) || days < 1 || days > 180 || basis.length < 10 || basis.length > 1000) {
+    return res.status(400).json({ error: 'INVALID_POLICY', message: 'Укажите срок от 1 до 180 календарных дней и основание из действующих правил палаты.' });
+  }
+  const result = await pool.query(
+    `UPDATE chambers SET complaint_review_days = $2, complaint_review_basis = $3, updated_at = NOW()
+     WHERE id = $1 RETURNING complaint_review_days, complaint_review_basis`,
+    [req.user.chamber_id, days, basis]
+  );
+  await pool.query(
+    `UPDATE complaints SET response_due_at = created_at + ($2::text || ' days')::interval, updated_at = NOW()
+     WHERE chamber_id = $1 AND status IN ('NEW','UNDER_REVIEW')`,
+    [req.user.chamber_id, days]
+  );
+  res.json({ policy: result.rows[0], message: 'Контрольный срок сохранён и применён к открытым жалобам. Укажите в основании конкретный пункт действующих правил палаты.' });
 }));
 
 
