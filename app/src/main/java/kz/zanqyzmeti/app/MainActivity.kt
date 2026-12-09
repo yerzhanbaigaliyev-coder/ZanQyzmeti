@@ -40,6 +40,10 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
@@ -48,6 +52,10 @@ private val Navy = Color(0xFF17365D)
 private val Blue = Color(0xFF2874B2)
 private val Pale = Color(0xFFF3F6FA)
 private val Red = Color(0xFFC43D45)
+
+private fun isoDate(daysAhead: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+    timeZone = TimeZone.getTimeZone("UTC")
+}.format(Date(System.currentTimeMillis() + daysAhead * 24L * 60L * 60L * 1000L))
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,6 +140,7 @@ fun ZanQyzmetiApp() {
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
     var gratitudeRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var agreementRequest by remember { mutableStateOf<JSONObject?>(null) }
     var createRequest by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -285,6 +294,8 @@ fun ZanQyzmetiApp() {
                             onOffers = ::loadProposals,
                             onComplaint = { complaintRequest = it },
                             onGratitude = { gratitudeRequest = it },
+                            onCreateAgreement = { agreementRequest = it },
+                            onAcceptAgreement = { request -> ApiClient.call("PATCH", "/api/agreements/${request.optString("agreement_id")}/accept", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                             onComplete = { request -> ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/completion", JSONObject().put("completionNote", "Юрист отметил выполнение заказа. Просьба проверить результат и подтвердить завершение."), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
@@ -370,6 +381,17 @@ fun ZanQyzmetiApp() {
                     onSubmit = { body ->
                         ApiClient.call("POST", "/api/requests/${request.optString("id")}/proposals", body,
                             onSuccess = { proposalRequest = null; statusText = "Отклик отправлен."; reload() },
+                            onError = ::notifyError)
+                    }
+                )
+            }
+            agreementRequest?.let { request ->
+                AgreementDialog(
+                    request = request,
+                    onDismiss = { agreementRequest = null },
+                    onSubmit = { body ->
+                        ApiClient.call("POST", "/api/requests/${request.optString("id")}/agreement", body,
+                            onSuccess = { agreementRequest = null; statusText = it.optString("message"); reload() },
                             onError = ::notifyError)
                     }
                 )
@@ -559,6 +581,8 @@ private fun RequestsScreen(
     onOffers: (JSONObject) -> Unit,
     onComplaint: (JSONObject) -> Unit,
     onGratitude: (JSONObject) -> Unit,
+    onCreateAgreement: (JSONObject) -> Unit,
+    onAcceptAgreement: (JSONObject) -> Unit,
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
     onConfirmCompletion: (JSONObject) -> Unit,
@@ -591,6 +615,8 @@ private fun RequestsScreen(
                         onOffers = { onOffers(item) },
                         onComplaint = { onComplaint(item) },
                         onGratitude = { onGratitude(item) },
+                        onCreateAgreement = { onCreateAgreement(item) },
+                        onAcceptAgreement = { onAcceptAgreement(item) },
                         onChat = { onChat(item) },
                         onComplete = { onComplete(item) },
                         onConfirmCompletion = { onConfirmCompletion(item) }
@@ -609,6 +635,8 @@ private fun RequestCard(
     onOffers: () -> Unit,
     onComplaint: () -> Unit,
     onGratitude: () -> Unit,
+    onCreateAgreement: () -> Unit,
+    onAcceptAgreement: () -> Unit,
     onChat: () -> Unit,
     onComplete: () -> Unit,
     onConfirmCompletion: () -> Unit
@@ -623,13 +651,15 @@ private fun RequestCard(
             Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
             Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
-            if (role == "CONSULTANT" && item.optString("status") == "ASSIGNED") {
-                Text("Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
+            if (role == "CONSULTANT" && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
+                Text(if (item.optString("status") == "CLOSED") "Заказ завершён" else "Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с клиентом") }
-                if (item.optString("agreement_status") == "ACTIVE") {
-                    Button(onClick = onComplete, modifier = Modifier.fillMaxWidth()) { Text("Завершить выполнение") }
-                } else if (item.optString("completion_status") == "PENDING") {
-                    Text("Ожидается подтверждение завершения клиентом", color = Blue, fontSize = 12.sp)
+                when (item.optString("agreement_status")) {
+                    "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Согласовать договор") }
+                    "ACTIVE" -> Button(onClick = onComplete, modifier = Modifier.fillMaxWidth()) { Text("Завершить выполнение") }
+                }
+                if (item.optString("completion_status") == "PENDING") {
+                    OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
                 }
             } else if (role == "CONSULTANT") {
                 Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
@@ -640,14 +670,21 @@ private fun RequestCard(
                     OutlinedButton(onClick = onOffers, modifier = Modifier.weight(1f)) {
                         Text("Отклики: ${item.optInt("proposals_count")}")
                     }
-                    if (item.optString("status") == "ASSIGNED") {
+                    if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
                         OutlinedButton(onClick = onChat, modifier = Modifier.weight(1f)) { Text("Чат с юристом") }
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
-                        if (item.optString("completion_status") == "PENDING") {
-                            OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.weight(1f)) { Text("Подтвердить завершение") }
-                        } else if (item.optString("completion_status") == "CONFIRMED") {
-                            OutlinedButton(onClick = onGratitude, modifier = Modifier.weight(1f)) { Text("Поблагодарить") }
-                        }
+                    }
+                }
+                if (item.optString("status") == "ASSIGNED") {
+                    when (item.optString("agreement_status")) {
+                        "", "null" -> OutlinedButton(onClick = onCreateAgreement, modifier = Modifier.fillMaxWidth()) { Text("Составить договор с юристом") }
+                        "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить условия договора") }
+                        "ACTIVE" -> Text("Договор согласован. Юрист приступил к работе.", color = Blue, fontSize = 12.sp)
+                    }
+                    if (item.optString("completion_status") == "PENDING") {
+                        OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
+                    } else if (item.optString("completion_status") == "CONFIRMED") {
+                        OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить юриста") }
                     }
                 }
                 Text("Статус: ${item.optString("status")}", color = Color.Gray, fontSize = 11.sp)
@@ -1003,6 +1040,66 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
         confirmButton = {
             Button(onClick = { onSubmit(JSONObject().put("price", price.toLong()).put("message", message)) },
                 enabled = price.toLongOrNull() != null && message.trim().length >= 5) { Text("Отправить отклик") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun AgreementDialog(
+    request: JSONObject,
+    onDismiss: () -> Unit,
+    onSubmit: (JSONObject) -> Unit
+) {
+    var amount by remember { mutableStateOf("") }
+    var paymentMethod by remember { mutableStateOf("BANK_TRANSFER") }
+    var paymentTiming by remember { mutableStateOf("AFTER") }
+    var startAt by remember { mutableStateOf(isoDate(0)) }
+    var deadlineAt by remember { mutableStateOf(isoDate(7)) }
+    var workList by remember { mutableStateOf("Правовой анализ ситуации\nПодготовка необходимых документов\nКонсультация клиента") }
+    var requirements by remember { mutableStateOf("Клиент предоставляет необходимые документы и достоверную информацию по делу.") }
+    var additionalTerms by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Договор юридических услуг") },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                OutlinedTextField(amount, { amount = it.filter(Char::isDigit) }, label = { Text("Стоимость, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                Text("Способ оплаты", color = Navy, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = paymentMethod == "BANK_TRANSFER", onClick = { paymentMethod = "BANK_TRANSFER" }, label = { Text("Перевод") })
+                    FilterChip(selected = paymentMethod == "CASH", onClick = { paymentMethod = "CASH" }, label = { Text("Наличные") })
+                }
+                Text("Срок оплаты", color = Navy, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = paymentTiming == "BEFORE", onClick = { paymentTiming = "BEFORE" }, label = { Text("До работ") })
+                    FilterChip(selected = paymentTiming == "AFTER", onClick = { paymentTiming = "AFTER" }, label = { Text("После") })
+                    FilterChip(selected = paymentTiming == "MILESTONE", onClick = { paymentTiming = "MILESTONE" }, label = { Text("Этапами") })
+                }
+                OutlinedTextField(startAt, { startAt = it }, label = { Text("Начало (ISO 8601)") }, singleLine = true)
+                OutlinedTextField(deadlineAt, { deadlineAt = it }, label = { Text("Срок окончания (ISO 8601)") }, singleLine = true)
+                OutlinedTextField(workList, { workList = it }, label = { Text("Перечень работ — по строкам") }, minLines = 3)
+                OutlinedTextField(requirements, { requirements = it }, label = { Text("Требования клиента") }, minLines = 2)
+                OutlinedTextField(additionalTerms, { additionalTerms = it }, label = { Text("Дополнительные условия (необязательно)") }, minLines = 2)
+                Text("Договор будет направлен второй стороне. Он вступит в рабочий статус после подтверждения обеими сторонами.", color = Color.Gray, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val works = JSONArray()
+                workList.lines().map { it.trim() }.filter { it.isNotBlank() }.forEach { works.put(it) }
+                onSubmit(JSONObject()
+                    .put("amount", amount.toLong())
+                    .put("paymentMethod", paymentMethod)
+                    .put("paymentTiming", paymentTiming)
+                    .put("startAt", startAt)
+                    .put("deadlineAt", deadlineAt)
+                    .put("workList", works)
+                    .put("clientRequirements", requirements)
+                    .put("additionalTerms", additionalTerms))
+            }, enabled = amount.toLongOrNull() != null && workList.lines().any { it.isNotBlank() } &&
+                requirements.trim().length >= 10 && startAt.isNotBlank() && deadlineAt.isNotBlank()) { Text("Создать договор") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
