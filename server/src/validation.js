@@ -8,6 +8,7 @@ export const registerSchema = z.object({
   phone,
   password: z.string().min(10).max(100),
   role: z.enum(['CLIENT', 'CONSULTANT', 'CHAMBER']).default('CLIENT'),
+  chamberId: z.string().uuid().optional(),
   chamberName: z.string().trim().min(3).max(220).optional(),
   chamberRegion: z.string().trim().min(2).max(160).optional(),
   chamberPhone: phone.optional(),
