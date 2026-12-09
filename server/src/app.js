@@ -229,6 +229,7 @@ app.get('/api/chamber/consultants', requireAuth, requireRole('CHAMBER'), asyncRo
      FROM users u JOIN consultant_profiles cp ON cp.user_id = u.id
      WHERE u.role = 'CONSULTANT' AND u.status = 'ACTIVE'
        AND (u.full_name ILIKE $1 OR u.phone ILIKE $1)
+       AND cp.membership_status <> 'ACTIVE'
        AND NOT EXISTS (
          SELECT 1 FROM chamber_memberships m
          WHERE m.chamber_id = $2 AND m.consultant_id = u.id
@@ -247,7 +248,7 @@ app.post('/api/chamber/memberships/invite', requireAuth, requireRole('CHAMBER'),
     return res.status(400).json({ error: 'INVALID_CONSULTANT', message: 'Выберите консультанта.' });
   }
   const consultant = await pool.query(
-    "SELECT id FROM users WHERE id = $1 AND role = 'CONSULTANT' AND status = 'ACTIVE'",
+    "SELECT u.id FROM users u JOIN consultant_profiles cp ON cp.user_id = u.id WHERE u.id = $1 AND u.role = 'CONSULTANT' AND u.status = 'ACTIVE' AND cp.membership_status <> 'ACTIVE'",
     [consultantId]
   );
   if (!consultant.rows[0]) return res.status(404).json({ error: 'CONSULTANT_NOT_FOUND' });
@@ -302,7 +303,7 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
       );
     } else {
       await client.query(
-        "UPDATE consultant_profiles SET membership_status = 'REJECTED', updated_at = NOW() WHERE user_id = $1 AND chamber_id IS DISTINCT FROM $2",
+        "UPDATE consultant_profiles SET membership_status = CASE WHEN chamber_id IS NULL THEN 'REJECTED' ELSE 'ACTIVE' END, updated_at = NOW() WHERE user_id = $1 AND chamber_id IS DISTINCT FROM $2",
         [row.consultant_id, req.user.chamber_id]
       );
     }
