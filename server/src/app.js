@@ -29,24 +29,55 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
 
 app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
   const data = registerSchema.parse(req.body);
-  const passwordHash = await bcrypt.hash(data.password, 12);
-  const result = await pool.query(
-    `INSERT INTO users(full_name, phone, password_hash, role)
-     VALUES($1,$2,$3,$4)
-     RETURNING id, full_name, phone, role, status`,
-    [data.fullName, data.phone, passwordHash, data.role]
-  );
-  const user = result.rows[0];
-  if (user.role === 'CONSULTANT') {
-    await pool.query('INSERT INTO consultant_profiles(user_id) VALUES($1)', [user.id]);
+  if (data.role === 'CHAMBER' && (!data.chamberName || !data.chamberRegion)) {
+    return res.status(400).json({
+      error: 'CHAMBER_DETAILS_REQUIRED',
+      message: 'Для регистрации палаты укажите название и регион.'
+    });
   }
-  await audit(user.id, 'USER_REGISTERED', 'USER', user.id, { role: user.role });
+  const passwordHash = await bcrypt.hash(data.password, 12);
+  const created = await inTransaction(async (client) => {
+    const inserted = await client.query(
+      `INSERT INTO users(full_name, phone, password_hash, role)
+       VALUES($1,$2,$3,$4)
+       RETURNING id, full_name, phone, role, status, chamber_id`,
+      [data.fullName, data.phone, passwordHash, data.role]
+    );
+    const user = inserted.rows[0];
+    if (user.role === 'CONSULTANT') {
+      await client.query(
+        "INSERT INTO consultant_profiles(user_id, verification_status) VALUES($1, 'PENDING')",
+        [user.id]
+      );
+    }
+    if (user.role === 'CHAMBER') {
+      const chamber = await client.query(
+        `INSERT INTO chambers(name, region, phone, email, registry_number, status, created_by)
+         VALUES($1,$2,$3,$4,$5,'PENDING',$6)
+         RETURNING id, name, region, status, registry_verified`,
+        [data.chamberName, data.chamberRegion, data.chamberPhone || data.phone,
+          data.chamberEmail ?? null, data.registryNumber ?? null, user.id]
+      );
+      const linked = await client.query(
+        'UPDATE users SET chamber_id = $2 WHERE id = $1 RETURNING id, full_name, phone, role, status, chamber_id',
+        [user.id, chamber.rows[0].id]
+      );
+      user.chamber_id = chamber.rows[0].id;
+      return { user: linked.rows[0], chamber: chamber.rows[0] };
+    }
+    return { user, chamber: null };
+  });
+  const user = created.user;
+  await audit(user.id, 'USER_SELF_REGISTERED', 'USER', user.id, { role: user.role });
   res.status(201).json({
     token: createToken(user),
     user,
-    message: user.role === 'CONSULTANT'
-      ? 'Регистрация принята. Для откликов на заявки необходимо подтверждение статуса консультанта.'
-      : 'Аккаунт создан.'
+    chamber: created.chamber,
+    message: user.role === 'CLIENT'
+      ? 'Аккаунт клиента создан. Теперь вы можете размещать заявки.'
+      : user.role === 'CONSULTANT'
+        ? 'Аккаунт консультанта создан самостоятельно. Заполните профиль и сведения о палате для подтверждения профессионального статуса.'
+        : 'Аккаунт палаты создан самостоятельно. Организация зарегистрирована со статусом «ожидает проверки сведений реестра».'
   });
 }));
 
