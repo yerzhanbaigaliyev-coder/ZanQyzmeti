@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -175,11 +177,14 @@ fun ZanQyzmetiApp() {
             AuthScreen(
                 busy = busy,
                 status = statusText,
-                onAuth = { isRegister, fullName, phone, password, role ->
+                onAuth = { isRegister, fullName, phone, password, role, chamberName, chamberRegion, chamberEmail ->
                     busy = true
                     statusText = ""
                     val body = JSONObject().put("phone", phone).put("password", password)
-                    if (isRegister) body.put("fullName", fullName).put("role", role)
+                    if (isRegister) {
+                        body.put("fullName", fullName).put("role", role)
+                        if (role == "CHAMBER") body.put("chamberName", chamberName).put("chamberRegion", chamberRegion).put("chamberEmail", chamberEmail).put("chamberPhone", phone)
+                    }
                     ApiClient.call(
                         "POST",
                         if (isRegister) "/api/auth/register" else "/api/auth/login",
@@ -340,16 +345,19 @@ fun ZanQyzmetiApp() {
 private fun AuthScreen(
     busy: Boolean,
     status: String,
-    onAuth: (Boolean, String, String, String, String) -> Unit
+    onAuth: (Boolean, String, String, String, String, String, String, String) -> Unit
 ) {
     var register by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("CLIENT") }
+    var chamberName by remember { mutableStateOf("") }
+    var chamberRegion by remember { mutableStateOf("") }
+    var chamberEmail by remember { mutableStateOf("") }
 
     Column(
-        Modifier.fillMaxSize().background(Pale).padding(22.dp),
+        Modifier.fillMaxSize().background(Pale).verticalScroll(rememberScrollState()).padding(22.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Text("ЗАҢ ҚЫЗМЕТІ", color = Navy, fontSize = 27.sp, fontWeight = FontWeight.Bold)
@@ -357,34 +365,52 @@ private fun AuthScreen(
         Spacer(Modifier.height(22.dp))
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (register) "Создать аккаунт" else "Войти", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text(if (register) "Самостоятельная регистрация" else "Войти", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 if (register) {
-                    OutlinedTextField(name, { name = it }, label = { Text("ФИО") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Text("Тип аккаунта", fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(name, { name = it }, label = { Text(if (role == "CHAMBER") "ФИО руководителя / представителя" else "ФИО") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
                         FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юрист") })
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = role == "CHAMBER", onClick = { role = "CHAMBER" }, label = { Text("Палата") })
+                    }
+                    if (role == "CHAMBER") {
+                        OutlinedTextField(chamberName, { chamberName = it }, label = { Text("Полное название палаты") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(chamberRegion, { chamberRegion = it }, label = { Text("Регион") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(chamberEmail, { chamberEmail = it }, label = { Text("Электронная почта (необязательно)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                    }
                 }
                 OutlinedTextField(phone, { phone = it }, label = { Text("Номер телефона") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
-                OutlinedTextField(password, { password = it }, label = { Text("Пароль") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
+                OutlinedTextField(password, { password = it }, label = { Text("Пароль (не менее 10 символов при регистрации)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
                 if (status.isNotBlank()) Text(status, color = Red, fontSize = 12.sp)
                 Button(
-                    onClick = { onAuth(register, name.trim(), phone.trim(), password, role) },
-                    enabled = !busy && phone.isNotBlank() && password.length >= (if (register) 10 else 1) && (!register || name.trim().length >= 2),
+                    onClick = { onAuth(register, name.trim(), phone.trim(), password, role, chamberName.trim(), chamberRegion.trim(), chamberEmail.trim()) },
+                    enabled = !busy && phone.isNotBlank() && password.length >= (if (register) 10 else 1) &&
+                        (!register || name.trim().length >= 2) &&
+                        (!register || role != "CHAMBER" || (chamberName.trim().length >= 3 && chamberRegion.trim().length >= 2)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (busy) "Подключение..." else if (register) "Зарегистрироваться" else "Войти")
+                    Text(if (busy) "Подключение..." else if (register) "Создать аккаунт" else "Войти")
                 }
                 TextButton(onClick = { register = !register }) {
                     Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
                 }
-                Text("Профиль консультанта активируется после проверки палатой или администратором.", color = Color.Gray, fontSize = 11.sp)
+                if (register) {
+                    Text(
+                        when (role) {
+                            "CLIENT" -> "Клиентский аккаунт создаётся сразу."
+                            "CONSULTANT" -> "Консультант регистрируется самостоятельно. Профессиональный статус и принадлежность к палате отображаются отдельно."
+                            else -> "Палата регистрируется самостоятельно. Сведения о включении в государственный реестр будут отмечены как ожидающие проверки."
+                        },
+                        color = Color.Gray, fontSize = 11.sp
+                    )
+                }
             }
         }
     }
 }
-
 @Composable
 private fun HomeScreen(
     user: JSONObject,
