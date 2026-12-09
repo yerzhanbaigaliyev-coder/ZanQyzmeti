@@ -134,6 +134,15 @@ private fun statusLabel(value: String): String = when (value.uppercase(Locale.RO
     "ACTIVE" -> "В работе"
     "PENDING" -> "Ожидает ответа"
     "CANCELLED" -> "Отменена"
+    "REQUESTED" -> "Заявка подана"
+    "INVITED" -> "Приглашение получено"
+    "REJECTED", "DECLINED" -> "Отклонено"
+    "NONE" -> "Не состоит в палате"
+    "PENDING_ACCEPTANCE" -> "Ожидает согласования"
+    "DISPUTED" -> "Спор"
+    "ACCEPTED" -> "Принято"
+    "VERIFIED" -> "Подтверждён"
+    "NOT_VERIFIED" -> "Не подтверждён"
     else -> value.takeIf { it.isNotBlank() } ?: "—"
 }
 
@@ -725,7 +734,7 @@ private fun HomeScreen(
                     Column(Modifier.fillMaxWidth().padding(14.dp)) {
                         Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
                         Text(item.optString("category"), color = Color.Gray, fontSize = 12.sp)
-                        Text("Статус: ${item.optString("status")}", color = Blue, fontSize = 12.sp)
+                        Text("Статус: ${statusLabel(item.optString("status"))}", color = Blue, fontSize = 12.sp)
                     }
                 }
             }
@@ -894,7 +903,7 @@ private fun RequestCard(
                 } else if (item.optString("completion_status") == "CONFIRMED") {
                     OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить юриста") }
                 }
-                Text("Статус: ${item.optString("status")}", color = Color.Gray, fontSize = 11.sp)
+                Text("Статус: ${statusLabel(item.optString("status"))}", color = Color.Gray, fontSize = 11.sp)
             }
         }
     }
@@ -987,7 +996,7 @@ private fun ChambersScreen(
                             TextButton(onClick = { openConsultantProfile(membership) }, contentPadding = PaddingValues(0.dp)) {
                                 Text(membership.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
                             }
-                            Text("Статус членства: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
+                            Text("Статус членства: ${statusLabel(membership.optString("status"))}", color = Blue, fontSize = 12.sp)
                             OutlinedButton(onClick = { openConsultantProfile(membership) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть профиль юриста") }
                             if (membership.optString("status") == "REQUESTED") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1099,8 +1108,8 @@ private fun ChambersScreen(
                     Text("Стаж: "+consultant.optInt("experience_years").toString()+" лет")
                     val specialties = consultant.optJSONArray("specialties")
                     Text("Специализация: "+(specialties?.let { a -> (0 until a.length()).joinToString(", ") { a.optString(it) } } ?: "не указана"))
-                    Text("Членство в палате: "+consultant.optString("status",consultant.optString("membership_status","не указано")))
-                    if (profile != null) Text("Статус профиля: "+profile.optString("status","активен"))
+                    Text("Членство в палате: "+statusLabel(consultant.optString("status",consultant.optString("membership_status","не указано"))))
+                    if (profile != null) Text("Статус профиля: "+statusLabel(profile.optString("status","активен")) )
                     Divider()
                     Text("Рейтинг и отзывы", color = Navy, fontWeight = FontWeight.Bold)
                     Text("Средняя оценка: "+(rating?.optString("average") ?: "нет оценок")+" · отзывов: "+(rating?.optInt("count") ?: 0))
@@ -1276,8 +1285,8 @@ private fun ProfileScreen(
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
                     if (role == "CONSULTANT") {
-                        Text("Проверка: ${user.optString("verification_status", "PENDING")}", color = Red, fontSize = 12.sp)
-                        Text("Членство в палате: ${user.optString("membership_status", "NONE")}", color = Blue, fontSize = 12.sp)
+                        Text("Проверка: ${statusLabel(user.optString("verification_status", "PENDING"))}", color = Red, fontSize = 12.sp)
+                        Text("Членство в палате: ${statusLabel(user.optString("membership_status", "NONE"))}", color = Blue, fontSize = 12.sp)
                     }
                 }
             }
@@ -1628,7 +1637,7 @@ private fun ProposalsDialog(
                             Text(proposal.optString("consultant_name", "Юридический консультант"), fontWeight = FontWeight.Bold, color = Navy)
                             Text("${proposal.optString("price")} ₸", color = Blue, fontWeight = FontWeight.Bold)
                             Text(proposal.optString("message"), fontSize = 13.sp)
-                            Text("Статус: ${proposal.optString("status")}", fontSize = 11.sp, color = Color.Gray)
+                            Text("Статус: ${statusLabel(proposal.optString("status"))}", fontSize = 11.sp, color = Color.Gray)
                             if (request.optString("status") == "OPEN" && proposal.optString("status") == "PENDING") {
                                 Button(onClick = { onAccept(proposal.optString("id")) }) { Text("Принять предложение") }
                             }
