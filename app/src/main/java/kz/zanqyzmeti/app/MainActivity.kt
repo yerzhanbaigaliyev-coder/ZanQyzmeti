@@ -713,10 +713,10 @@ private fun RequestCard(
                     if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
                     }
-                    if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
-                        Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с юристом") }
-                        OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы юриста") }
-                    }
+                }
+                if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
+                    Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с юристом") }
+                    OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы юриста") }
                 }
                 if (item.optString("status") == "ASSIGNED") {
                     when (item.optString("agreement_status")) {
