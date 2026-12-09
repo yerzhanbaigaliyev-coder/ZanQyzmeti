@@ -1188,10 +1188,14 @@ app.get('/api/complaints/mine', requireAuth, requireRole('CLIENT'), asyncRoute(a
             c.consultant_response, c.consultant_response_at, c.decision_outcome,
             c.disciplinary_measure, c.corrective_action, c.response_due_at,
             c.chamber_response_at, c.created_at,
-            ch.name AS chamber_name, consultant.full_name AS consultant_name
+            ch.name AS chamber_name, consultant.full_name AS consultant_name, consultant.phone AS consultant_phone,
+            cp.office_address AS consultant_office_address, cp.service_id_number AS consultant_service_id,
+            cp.registration_number AS consultant_registration_number, cp.region AS consultant_region,
+            cp.experience_years AS consultant_experience_years
      FROM complaints c
      JOIN chambers ch ON ch.id = c.chamber_id
      JOIN users consultant ON consultant.id = c.respondent_consultant_id
+     LEFT JOIN consultant_profiles cp ON cp.user_id = consultant.id
      WHERE c.client_id = $1 ORDER BY c.created_at DESC`,
     [req.user.id]
   );
@@ -1202,12 +1206,16 @@ app.get('/api/consultant/complaints', requireAuth, requireRole('CONSULTANT'), as
   const result = await pool.query(
     `SELECT c.id, c.subject, c.description, c.status, c.consultant_response,
             c.consultant_response_at, c.response_due_at, c.created_at,
-            ch.name AS chamber_name, client.full_name AS client_name,
-            consultant.full_name AS consultant_name, c.respondent_consultant_id
+            ch.name AS chamber_name, client.id AS client_id, client.full_name AS client_name, client.phone AS client_phone,
+            consultant.full_name AS consultant_name, consultant.phone AS consultant_phone,
+            cp.office_address AS consultant_office_address, cp.service_id_number AS consultant_service_id,
+            cp.registration_number AS consultant_registration_number, cp.region AS consultant_region,
+            cp.experience_years AS consultant_experience_years, c.respondent_consultant_id
      FROM complaints c
      JOIN chambers ch ON ch.id = c.chamber_id
      JOIN users client ON client.id = c.client_id
      JOIN users consultant ON consultant.id = c.respondent_consultant_id
+     LEFT JOIN consultant_profiles cp ON cp.user_id = consultant.id
      WHERE c.respondent_consultant_id = $1 ORDER BY c.created_at DESC`,
     [req.user.id]
   );
@@ -1304,11 +1312,14 @@ app.get('/api/chamber/complaints', requireAuth, requireRole('CHAMBER'), asyncRou
             c.consultant_response, c.consultant_response_at, c.decision_outcome,
             c.disciplinary_measure, c.corrective_action, c.response_due_at,
             c.chamber_response_at, c.created_at,
-            u.full_name AS client_name, consultant.full_name AS consultant_name,
-            c.respondent_consultant_id, c.request_id
+            u.id AS client_id, u.full_name AS client_name, u.phone AS client_phone, consultant.full_name AS consultant_name, consultant.phone AS consultant_phone,
+            cp.office_address AS consultant_office_address, cp.service_id_number AS consultant_service_id,
+            cp.registration_number AS consultant_registration_number, cp.region AS consultant_region,
+            cp.experience_years AS consultant_experience_years, c.respondent_consultant_id, c.request_id
      FROM complaints c
      JOIN users u ON u.id = c.client_id
      JOIN users consultant ON consultant.id = c.respondent_consultant_id
+     LEFT JOIN consultant_profiles cp ON cp.user_id = consultant.id
      WHERE c.chamber_id = $1 ORDER BY c.created_at DESC`,
     [req.user.chamber_id]
   );
