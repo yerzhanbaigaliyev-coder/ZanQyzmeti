@@ -55,6 +55,30 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   const consultantId = consultantRegistration.body.user.id;
   const consultantToken = consultantRegistration.body.token;
 
+  // Regression: profileSchema must retain public profile fields instead of stripping them.
+  const publicProfileUpdate = await api('/api/consultants/me', 'PUT', {
+    officeAddress: 'г. Астана, пр. Мәңгілік Ел, 10',
+    serviceIdNumber: 'TEST-ID-2026',
+    publicStatus: 'BUSY'
+  }, consultantToken);
+  assert.equal(publicProfileUpdate.status, 200);
+  assert.equal(publicProfileUpdate.body.profile.office_address, 'г. Астана, пр. Мәңгілік Ел, 10');
+  assert.equal(publicProfileUpdate.body.profile.service_id_number, 'TEST-ID-2026');
+  assert.equal(publicProfileUpdate.body.profile.public_status, 'BUSY');
+
+  const publicDirectory = await api('/api/consultants');
+  assert.equal(publicDirectory.status, 200);
+  const publicCard = publicDirectory.body.consultants.find((item) => item.id === consultantId);
+  assert.ok(publicCard, 'updated consultant must appear in public directory');
+  assert.equal(publicCard.office_address, 'г. Астана, пр. Мәңгілік Ел, 10');
+  assert.equal(publicCard.service_id_number, 'TEST-ID-2026');
+  assert.equal(publicCard.public_status, 'BUSY');
+
+  const ownProfile = await api('/api/auth/me', 'GET', undefined, consultantToken);
+  assert.equal(ownProfile.status, 200);
+  assert.equal(ownProfile.body.user.office_address, 'г. Астана, пр. Мәңгілік Ел, 10');
+  assert.equal(ownProfile.body.user.service_id_number, 'TEST-ID-2026');
+
   const pendingRequests = await api('/api/requests', 'GET', undefined, consultantToken);
   assert.equal(pendingRequests.status, 200);
   assert.equal(pendingRequests.body.requests.length, 0);
