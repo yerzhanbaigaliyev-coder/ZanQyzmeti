@@ -107,6 +107,39 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(requestCreated.status, 201);
   const requestId = requestCreated.body.request.id;
 
+  const timeline = await api('/api/requests/' + requestId + '/timeline', 'GET', undefined, clientToken);
+  assert.equal(timeline.status, 200);
+  assert.equal(timeline.body.events.length, 1);
+  const knowledge = await api('/api/knowledge/articles', 'GET', undefined, clientToken);
+  assert.equal(knowledge.status, 200);
+  assert.ok(knowledge.body.articles.length >= 5);
+  const assistant = await api('/api/assistant/triage', 'POST', { question: 'Работодатель задерживает выплату заработной платы и не отвечает на обращения.' }, clientToken);
+  assert.equal(assistant.status, 200);
+  assert.equal(assistant.body.category, 'Трудовое право');
+  assert.ok(assistant.body.disclaimer.includes('не искусственный интеллект'));
+  const matches = await api('/api/consultants/match?category=Business%20and%20contracts&region=Astana', 'GET', undefined, clientToken);
+  assert.equal(matches.status, 200);
+  assert.ok(Array.isArray(matches.body.consultants));
+
+  const slotStart = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const slotEnd = new Date(slotStart.getTime() + 60 * 60 * 1000);
+  const slotCreated = await api('/api/consultants/me/availability', 'POST', {
+    startsAt: slotStart.toISOString(), endsAt: slotEnd.toISOString(), serviceFormat: 'ONLINE'
+  }, consultantToken);
+  assert.equal(slotCreated.status, 201);
+  const booked = await api('/api/consultations/book', 'POST', {
+    slotId: slotCreated.body.slot.id, topic: 'Консультация по договорному спору'
+  }, clientToken);
+  assert.equal(booked.status, 201);
+  const consultantBookings = await api('/api/consultations/mine', 'GET', undefined, consultantToken);
+  assert.equal(consultantBookings.status, 200);
+  assert.equal(consultantBookings.body.bookings.length, 1);
+  const bookingConfirmed = await api('/api/consultations/' + booked.body.booking.id + '/respond', 'PATCH', {
+    decision: 'CONFIRMED'
+  }, consultantToken);
+  assert.equal(bookingConfirmed.status, 200);
+  assert.equal(bookingConfirmed.body.booking.status, 'CONFIRMED');
+
   const visibleRequests = await api('/api/requests', 'GET', undefined, consultantToken);
   assert.equal(visibleRequests.status, 200);
   assert.equal(visibleRequests.body.requests.length, 1);
