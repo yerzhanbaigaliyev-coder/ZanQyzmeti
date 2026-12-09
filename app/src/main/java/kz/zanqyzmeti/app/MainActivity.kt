@@ -643,10 +643,7 @@ private fun RequestsScreen(
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
     onConfirmCompletion: (JSONObject) -> Unit,
-    busy: Boolean,
-    onDeleteDocument: (String) -> Unit,
-    onDeleteAvatar: () -> Unit,
-    onDeleteAccount: (String) -> Unit
+    busy: Boolean
 ) {
     val role = user.optString("role")
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -922,7 +919,10 @@ private fun ProfileScreen(
     user: JSONObject,
     onSaveConsultant: (JSONObject) -> Unit,
     onLogout: () -> Unit,
-    busy: Boolean
+    busy: Boolean,
+    onDeleteDocument: (String) -> Unit,
+    onDeleteAvatar: () -> Unit,
+    onDeleteAccount: (String) -> Unit
 ) {
     val role = user.optString("role")
     var registration by remember(user) { mutableStateOf(user.optString("registration_number").takeUnless { it == "null" } ?: "") }
