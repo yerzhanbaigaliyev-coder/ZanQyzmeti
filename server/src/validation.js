@@ -13,7 +13,12 @@ export const registerSchema = z.object({
   chamberRegion: z.string().trim().min(2).max(160).optional(),
   chamberPhone: phone.optional(),
   chamberEmail: z.string().email().max(180).optional(),
-  registryNumber: z.string().trim().max(100).optional()
+  registryNumber: z.string().trim().max(100).optional(),
+  chamberDocuments: z.array(z.object({
+    name: z.string().trim().min(1).max(180),
+    mimeType: z.enum(['application/pdf','image/jpeg','image/png']),
+    base64: z.string().min(100).max(9000000)
+  })).max(5).optional()
 });
 export const loginSchema = z.object({ phone, password: z.string().min(1).max(100) });
 
