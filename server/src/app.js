@@ -558,6 +558,107 @@ app.get('/api/consultants/me/chamber-membership', requireAuth, requireRole('CONS
   res.json({ memberships: result.rows });
 }));
 
+
+app.put('/api/chamber/memberships/:id/dues', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if (!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const amount = req.body?.amount === null || req.body?.amount === '' ? null : Number(req.body?.amount);
+  const dueDate = typeof req.body?.nextDueDate === 'string' ? req.body.nextDueDate : null;
+  if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 1000000000))
+    return res.status(400).json({error:'INVALID_DUES_AMOUNT',message:'Укажите корректную сумму взноса.'});
+  if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate))
+    return res.status(400).json({error:'INVALID_DUE_DATE',message:'Укажите дату в формате ГГГГ-ММ-ДД.'});
+  const updated = await pool.query(
+    `UPDATE chamber_memberships SET dues_amount=$3,next_due_date=$4::date,dues_note=NULLIF($5,''),updated_at=NOW()
+     WHERE id=$1 AND chamber_id=$2 AND status='ACTIVE'
+     RETURNING id,consultant_id,dues_amount,next_due_date,last_paid_at`,
+    [req.params.id,req.user.chamber_id,amount,dueDate,typeof req.body?.note==='string'?req.body.note.trim().slice(0,500):'']
+  );
+  if (!updated.rows[0]) return res.status(404).json({error:'ACTIVE_MEMBERSHIP_NOT_FOUND'});
+  await pool.query(
+    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+     VALUES($1,'MEMBERSHIP_DUES_SCHEDULED','Установлен срок членского взноса',$2,'CHAMBER_MEMBERSHIP',$3)`,
+    [updated.rows[0].consultant_id, dueDate ? `Следующая дата оплаты членского взноса: ${dueDate}.` : 'Палата обновила условия оплаты членского взноса.', updated.rows[0].id]
+  );
+  await audit(req.user.id,'MEMBERSHIP_DUES_SCHEDULED','CHAMBER_MEMBERSHIP',updated.rows[0].id,{amount,nextDueDate:dueDate});
+  res.json({membership:updated.rows[0],message:'График членского взноса сохранён.'});
+}));
+
+app.post('/api/consultants/me/membership-dues/paid', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const membership = await pool.query(
+    `SELECT id,chamber_id FROM chamber_memberships
+     WHERE consultant_id=$1 AND status='ACTIVE' ORDER BY accepted_at DESC NULLS LAST LIMIT 1`,[req.user.id]);
+  const row=membership.rows[0];
+  if(!row) return res.status(404).json({error:'ACTIVE_MEMBERSHIP_NOT_FOUND'});
+  await pool.query(
+    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+     SELECT u.id,'MEMBERSHIP_DUES_PAYMENT_REPORTED','Юрист сообщил об оплате взноса',
+       'Юрист сообщил об оплате членского взноса. Проверьте поступление платежа.',
+       'CHAMBER_MEMBERSHIP',$2 FROM users u
+     WHERE u.chamber_id=$1 AND u.role='CHAMBER' AND u.status='ACTIVE'`,
+    [row.chamber_id,row.id]);
+  await audit(req.user.id,'MEMBERSHIP_DUES_PAYMENT_REPORTED','CHAMBER_MEMBERSHIP',row.id);
+  res.json({message:'Сообщение об оплате направлено в палату. Факт оплаты подтверждает палата.'});
+}));
+
+async function createMembershipDueReminders(consultantId) {
+  const due=await pool.query(
+    `SELECT id,next_due_date FROM chamber_memberships
+     WHERE consultant_id=$1 AND status='ACTIVE' AND next_due_date IS NOT NULL
+     ORDER BY accepted_at DESC NULLS LAST LIMIT 1`,[consultantId]);
+  const row=due.rows[0]; if(!row) return;
+  const stages=[
+    {days:7,suffix:'7',title:'Скоро срок оплаты членского взноса',body:'До даты оплаты членского взноса осталось 7 дней.'},
+    {days:3,suffix:'3',title:'Напоминание об оплате членского взноса',body:'До даты оплаты членского взноса осталось 3 дня.'},
+    {days:1,suffix:'1',title:'Завтра срок оплаты членского взноса',body:'Пожалуйста, не забудьте оплатить членский взнос завтра.'},
+    {days:0,suffix:'0',title:'Сегодня срок оплаты членского взноса',body:'Сегодня наступил установленный палатой срок оплаты членского взноса.'},
+    {days:-1,suffix:'L',title:'Просрочен членский взнос',body:'Срок оплаты членского взноса истёк. Свяжитесь с палатой.'}
+  ];
+  const dateKey=String(row.next_due_date).replaceAll('-','');
+  for(const stage of stages) {
+    const type='MEM_DUE_'+stage.suffix+'_'+dateKey;
+    await pool.query(
+      `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       SELECT $1,$2,$3,$4,'CHAMBER_MEMBERSHIP',$5
+       WHERE CURRENT_DATE = $6::date - ($7::int * INTERVAL '1 day')
+         AND NOT EXISTS (SELECT 1 FROM app_notifications n WHERE n.user_id=$1 AND n.type=$2 AND n.entity_id=$5)`,
+      [consultantId,type,stage.title,stage.body,row.id,row.next_due_date,stage.days]);
+  }
+}
+
+app.get('/api/consultants/me/membership-dues', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  await createMembershipDueReminders(req.user.id);
+  const result=await pool.query(
+    `SELECT m.id,m.dues_amount,m.next_due_date,m.last_paid_at,m.dues_note,m.accepted_at,c.name AS chamber_name,
+       CASE WHEN m.next_due_date<CURRENT_DATE THEN 'OVERDUE'
+            WHEN m.next_due_date<=CURRENT_DATE+7 THEN 'DUE_SOON' ELSE 'SCHEDULED' END AS payment_status
+     FROM chamber_memberships m JOIN chambers c ON c.id=m.chamber_id
+     WHERE m.consultant_id=$1 AND m.status='ACTIVE'
+     ORDER BY m.accepted_at DESC NULLS LAST LIMIT 1`,[req.user.id]);
+  res.json({dues:result.rows[0]||null});
+}));
+
+app.get('/api/chamber/consultants/:consultantId/performance', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if(!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const months=Number(req.query.months||1);
+  if(![1,3,6,12].includes(months)) return res.status(400).json({error:'INVALID_PERIOD',message:'Допустимые периоды: 1, 3, 6 или 12 месяцев.'});
+  const member=await pool.query(
+    `SELECT 1 FROM chamber_memberships WHERE chamber_id=$1 AND consultant_id=$2 AND status='ACTIVE'`,
+    [req.user.chamber_id,req.params.consultantId]);
+  if(!member.rows[0]) return res.status(404).json({error:'CHAMBER_MEMBER_NOT_FOUND'});
+  const result=await pool.query(
+    `SELECT COUNT(DISTINCT sa.id)::int AS total_services,
+       COUNT(DISTINCT sa.id) FILTER (WHERE sc.status='CONFIRMED' OR sa.status='COMPLETED')::int AS completed_services,
+       COUNT(DISTINCT sa.id) FILTER (WHERE sa.status IN ('ACTIVE','COMPLETION_PENDING'))::int AS in_progress_services,
+       COUNT(DISTINCT sa.id) FILTER (WHERE sa.deadline_at<NOW() AND sa.status NOT IN ('COMPLETED','CANCELLED'))::int AS overdue_services,
+       COUNT(DISTINCT sa.id) FILTER (WHERE sa.status='CANCELLED')::int AS cancelled_services,
+       COUNT(DISTINCT sa.id) FILTER (WHERE sa.status='DISPUTED' OR sc.status='DISPUTED')::int AS disputed_services
+     FROM service_agreements sa LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+     WHERE sa.consultant_id=$1 AND sa.created_at>=NOW()-($2::int*INTERVAL '1 month')`,
+    [req.params.consultantId,months]);
+  const row=result.rows[0], completed=Number(row.completed_services||0), total=Number(row.total_services||0);
+  res.json({periodMonths:months,report:{...row,completion_rate:total?Math.round(completed/total*1000)/10:0,
+    non_completed_services:total-completed}});
+}));
 app.get('/api/chamber/memberships', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
   if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
   const result = await pool.query(
