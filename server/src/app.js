@@ -45,10 +45,25 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
     );
     const user = inserted.rows[0];
     if (user.role === 'CONSULTANT') {
+      let selectedChamber = null;
+      if (data.chamberId) {
+        const chamberResult = await client.query(
+          "SELECT id, name FROM chambers WHERE id = $1 AND status <> 'INACTIVE'",
+          [data.chamberId]
+        );
+        selectedChamber = chamberResult.rows[0] || null;
+        if (!selectedChamber) throw Object.assign(new Error('Выбранная палата не найдена или неактивна.'), { statusCode: 400 });
+      }
       await client.query(
-        "INSERT INTO consultant_profiles(user_id, verification_status) VALUES($1, 'PENDING')",
-        [user.id]
+        "INSERT INTO consultant_profiles(user_id, chamber_id, verification_status, membership_status) VALUES($1,$2,'PENDING',$3)",
+        [user.id, selectedChamber?.id ?? null, selectedChamber ? 'REQUESTED' : 'NONE']
       );
+      if (selectedChamber) {
+        await client.query(
+          "INSERT INTO chamber_memberships(chamber_id, consultant_id, initiated_by, status) VALUES($1,$2,$2,'REQUESTED')",
+          [selectedChamber.id, user.id]
+        );
+      }
     }
     if (user.role === 'CHAMBER') {
       const chamber = await client.query(
@@ -76,7 +91,7 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
     message: user.role === 'CLIENT'
       ? 'Аккаунт клиента создан. Теперь вы можете размещать заявки.'
       : user.role === 'CONSULTANT'
-        ? 'Аккаунт консультанта создан самостоятельно. Заполните профиль и сведения о палате для подтверждения профессионального статуса.'
+        ? 'Аккаунт консультанта создан самостоятельно. Выберите палату в разделе «Палаты» или подайте заявку на вступление.'
         : 'Аккаунт палаты создан самостоятельно. Организация зарегистрирована со статусом «ожидает проверки сведений реестра».'
   });
 }));
@@ -505,6 +520,21 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
      VALUES($1,$2,$3,$4,$5,$6) RETURNING id, chamber_id, status, created_at`,
     [req.user.id, data.respondentConsultantId, target.chamber_id, data.requestId, data.subject, data.description]
   );
+  await pool.query(
+    `INSERT INTO app_notifications(user_id, type, title, body, entity_type, entity_id)
+     SELECT u.id, 'COMPLAINT_RECEIVED', 'Поступила жалоба на члена палаты',
+       'На консультанта поступила новая жалоба. Откройте раздел жалоб для ознакомления.',
+       'COMPLAINT', $2
+     FROM users u WHERE u.role = 'CHAMBER' AND u.chamber_id = $1 AND u.status = 'ACTIVE'`,
+    [target.chamber_id, result.rows[0].id]
+  );
+  await pool.query(
+    `INSERT INTO app_notifications(user_id, type, title, body, entity_type, entity_id)
+     VALUES($1, 'COMPLAINT_RECEIVED', 'На ваш профиль поступила жалоба',
+       'Палата получила жалобу. Вы можете ознакомиться с ней в приложении.',
+       'COMPLAINT', $2)`,
+    [data.respondentConsultantId, result.rows[0].id]
+  );
   await audit(req.user.id, 'COMPLAINT_SUBMITTED', 'COMPLAINT', result.rows[0].id, { chamberId: target.chamber_id });
   res.status(201).json({
     complaint: result.rows[0],
@@ -523,6 +553,51 @@ app.get('/api/complaints/mine', requireAuth, requireRole('CLIENT'), asyncRoute(a
     [req.user.id]
   );
   res.json({ complaints: result.rows });
+}));
+
+
+app.get('/api/chamber/analytics', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const members = await pool.query(
+    `SELECT u.id AS consultant_id, u.full_name, cp.experience_years, cp.specialties,
+       COALESCE(rv.review_count,0)::int AS review_count,
+       COALESCE(rv.avg_rating,0)::numeric(3,2) AS avg_rating,
+       COALESCE(j.completed,0)::int AS completed,
+       COALESCE(j.active,0)::int AS active,
+       COALESCE(j.uncompleted,0)::int AS uncompleted,
+       COALESCE(j.total,0)::int AS total,
+       COALESCE(cl.complaint_count,0)::int AS complaint_count
+     FROM consultant_profiles cp JOIN users u ON u.id=cp.user_id
+     LEFT JOIN LATERAL (SELECT COUNT(*) AS review_count, AVG(rating) AS avg_rating FROM service_reviews WHERE subject_id=u.id) rv ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*) FILTER (WHERE sa.status='COMPLETED') AS completed,
+         COUNT(*) FILTER (WHERE sa.status IN ('ACTIVE','COMPLETION_PENDING','PENDING_ACCEPTANCE')) AS active,
+         COUNT(*) FILTER (WHERE sa.status IN ('CANCELLED','DISPUTED')) AS uncompleted,
+         COUNT(*) AS total
+       FROM service_agreements sa WHERE sa.consultant_id=u.id
+     ) j ON TRUE
+     LEFT JOIN LATERAL (SELECT COUNT(*) AS complaint_count FROM complaints WHERE respondent_consultant_id=u.id) cl ON TRUE
+     WHERE cp.chamber_id=$1 AND cp.membership_status='ACTIVE' AND u.status='ACTIVE'
+     ORDER BY u.full_name`, [req.user.chamber_id]
+  );
+  const totals = await pool.query(
+    `SELECT COUNT(*) FILTER (WHERE sa.status='COMPLETED')::int AS completed,
+       COUNT(*) FILTER (WHERE sa.status IN ('ACTIVE','COMPLETION_PENDING','PENDING_ACCEPTANCE'))::int AS active,
+       COUNT(*) FILTER (WHERE sa.status IN ('CANCELLED','DISPUTED'))::int AS uncompleted,
+       COUNT(*)::int AS total
+     FROM service_agreements sa JOIN consultant_profiles cp ON cp.user_id=sa.consultant_id
+     WHERE cp.chamber_id=$1 AND cp.membership_status='ACTIVE'`, [req.user.chamber_id]
+  );
+  res.json({ consultants: members.rows, totals: totals.rows[0] });
+}));
+
+app.get('/api/chamber/notifications', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if (!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const result = await pool.query(
+    `SELECT id,type,title,body,entity_type,entity_id,read_at,created_at
+     FROM app_notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`, [req.user.id]
+  );
+  res.json({ notifications: result.rows });
 }));
 
 app.get('/api/chamber/complaints', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
