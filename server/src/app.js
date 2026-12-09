@@ -199,8 +199,10 @@ app.post('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
   if (!['image/jpeg','image/png'].includes(mimeType) || typeof base64 !== 'string') return res.status(400).json({error:'INVALID_AVATAR',message:'Выберите фотографию JPG или PNG.'});
   const ownerId = req.user.role === 'CHAMBER' ? req.user.chamber_id : req.user.id;
   if (!ownerId) return res.status(400).json({error:'PROFILE_NOT_READY'});
+  const previous=await pool.query('SELECT avatar_url FROM users WHERE id=$1',[req.user.id]);
   const saved = await saveProfileDocument({ownerType:'AVATAR',ownerId,name:'avatar',mimeType,base64});
   await pool.query('UPDATE users SET avatar_url=$2 WHERE id=$1',[req.user.id,saved.storagePath]);
+  if(previous.rows[0]?.avatar_url) await deleteStoredDocument(previous.rows[0].avatar_url);
   await audit(req.user.id,'PROFILE_AVATAR_UPDATED','USER',req.user.id);
   const url = await createDocumentSignedUrl(saved.storagePath,3600);
   res.status(201).json({message:'Фотография профиля сохранена.',avatarPath:saved.storagePath,url});
@@ -730,6 +732,17 @@ app.post('/api/requests/:id/messages/attachment', requireAuth, asyncRoute(async 
   await pool.query("INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'NEW_CHAT_MESSAGE','Файл в чате',$2,'SERVICE_REQUEST',$3)",
     [recipient,name,req.params.id]);
   res.status(201).json({message:{...msg.rows[0],attachment_id:att.rows[0].id,attachment_name:att.rows[0].file_name,attachment_mime:att.rows[0].mime_type,attachment_url:await createDocumentSignedUrl(saved.storagePath,300)}});
+}));
+
+app.delete('/api/chat-attachments/:id', requireAuth, asyncRoute(async (req,res) => {
+  const found=await pool.query(`SELECT a.id,a.storage_path,a.message_id,a.uploaded_by,a.request_id,r.client_id,r.assigned_consultant_id
+    FROM service_message_attachments a JOIN service_requests r ON r.id=a.request_id WHERE a.id=$1`,[req.params.id]);
+  const a=found.rows[0];
+  if(!a || a.uploaded_by!==req.user.id || ![a.client_id,a.assigned_consultant_id].includes(req.user.id))
+    return res.status(404).json({error:'ATTACHMENT_NOT_FOUND',message:'Файл не найден или вы не можете его удалить.'});
+  await deleteStoredDocument(a.storage_path);
+  await pool.query('DELETE FROM service_messages WHERE id=$1',[a.message_id]);
+  res.json({message:'Вложение удалено из чата.'});
 }));
 
 app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
