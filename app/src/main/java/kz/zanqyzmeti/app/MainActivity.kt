@@ -953,7 +953,29 @@ private fun ChambersScreen(
     var consultantProfileInfo by remember { mutableStateOf<JSONObject?>(null) }
     var consultantProfileDocs by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantProfileLoading by remember { mutableStateOf(false) }
+    var chamberChatConsultant by remember { mutableStateOf<JSONObject?>(null) }
+    var chamberChatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var chamberChatDraft by remember { mutableStateOf("") }
+    var chamberAnnouncements by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var announcementTitle by remember { mutableStateOf("") }
+    var announcementBody by remember { mutableStateOf("") }
+    var announcementStatus by remember { mutableStateOf("") }
     val context = LocalContext.current
+    LaunchedEffect(role, user.optString("id")) {
+        if (role == "CHAMBER") ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
+            chamberAnnouncements = it.optJSONArray("announcements").objects()
+        }, onError = {})
+        if (role == "CONSULTANT") ApiClient.call("GET", "/api/consultant/chamber-announcements", onSuccess = {
+            chamberAnnouncements = it.optJSONArray("announcements").objects()
+        }, onError = {})
+    }
+    fun openChamberChat(consultantId: String, consultant: JSONObject) {
+        chamberChatConsultant = consultant
+        chamberChatDraft = ""
+        ApiClient.call("GET", "/api/chamber/consultants/$consultantId/messages", onSuccess = {
+            chamberChatMessages = it.optJSONArray("messages").objects()
+        }, onError = { announcementStatus = it })
+    }
     fun openConsultantProfile(consultant: JSONObject) {
         selectedConsultant = consultant
         consultantProfileInfo = null
@@ -982,6 +1004,35 @@ private fun ChambersScreen(
         }
         if (isChamber) {
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Text("Объявление для всех членов палаты", color = Navy, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(announcementTitle, { announcementTitle = it }, label = { Text("Заголовок") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(announcementBody, { announcementBody = it }, label = { Text("Текст объявления") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+                    Button(onClick = {
+                        ApiClient.call("POST", "/api/chamber/announcements",
+                            JSONObject().put("title", announcementTitle.trim()).put("body", announcementBody.trim()),
+                            onSuccess = { response ->
+                                announcementStatus = response.optString("message")
+                                announcementTitle = ""; announcementBody = ""
+                                ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
+                                    chamberAnnouncements = it.optJSONArray("announcements").objects()
+                                }, onError = {})
+                            }, onError = { announcementStatus = it })
+                    }, enabled = announcementTitle.trim().length >= 3 && announcementBody.trim().length >= 5,
+                        modifier = Modifier.fillMaxWidth()) { Text("Опубликовать всем членам") }
+                    if (announcementStatus.isNotBlank()) Text(announcementStatus, color = Blue, fontSize = 12.sp)
+                    Text("Опубликованные объявления", color = Navy, fontWeight = FontWeight.Bold)
+                    if (chamberAnnouncements.isEmpty()) Text("Объявлений пока нет.", color = Color.Gray, fontSize = 12.sp)
+                    chamberAnnouncements.forEach { notice ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                                Text(notice.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                                Text(notice.optString("body"), fontSize = 13.sp)
+                                Text(notice.optString("created_at"), color = Color.Gray, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
                 item {
                     Text("Поиск зарегистрированных консультантов", color = Navy, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -1056,6 +1107,20 @@ private fun ChambersScreen(
             }
         } else if (isConsultant) {
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Text("Объявления палаты", color = Navy, fontWeight = FontWeight.Bold)
+                    if (chamberAnnouncements.isEmpty()) Text("Новых объявлений нет.", color = Color.Gray, fontSize = 12.sp)
+                    chamberAnnouncements.forEach { notice ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Text(notice.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                                if (notice.optString("chamber_name").isNotBlank()) Text(notice.optString("chamber_name"), color = Blue, fontSize = 11.sp)
+                                Text(notice.optString("body"), fontSize = 13.sp)
+                                Text(notice.optString("created_at"), color = Color.Gray, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
                 item { Text("Моё членство", color = Navy, fontWeight = FontWeight.Bold) }
                 if (memberships.isEmpty()) item { Text("Вы ещё не подавали заявки и не получали приглашения.", color = Color.Gray, fontSize = 12.sp) }
                 items(memberships, key = { it.optString("id") }) { membership ->
@@ -1098,6 +1163,15 @@ private fun ChambersScreen(
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
+                            val score = if (chamber.isNull("chamber_rating")) null else chamber.optDouble("chamber_rating")
+                            val stars = if (score == null) 0 else ((score / 2.0) + 0.5).toInt().coerceIn(0,5)
+                            Text(if (score == null) "Рейтинг: пока нет данных" else String.format(Locale.US, "Рейтинг палаты: %.1f/10", score) + "  " + "★".repeat(stars) + "☆".repeat(5-stars),
+                                color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Члены палаты: "+chamber.optInt("member_count")+" · оценок членов: "+chamber.optInt("member_rating_count"), color = Color.Gray, fontSize = 11.sp)
+                            val resolutionRate = if (chamber.isNull("complaint_resolution_rate")) null else chamber.optDouble("complaint_resolution_rate")
+                            Text(if (resolutionRate == null) "Завершённых рассмотрений жалоб пока нет" else
+                                "Жалобы: "+chamber.optInt("resolved_complaints")+" решено из "+chamber.optInt("closed_complaints")+" завершённых ("+String.format(Locale.US,"%.1f",resolutionRate)+"%)",
+                                color = Color.Gray, fontSize = 11.sp)
                         }
                     }
                 }
@@ -1153,6 +1227,11 @@ private fun ChambersScreen(
                         Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
                         thanks.forEach { Text("«"+it.optString("message")+"»", fontSize = 12.sp) }
                     }
+                    if (isChamber && consultant.optString("membership_status", consultant.optString("status")) == "ACTIVE") {
+                        OutlinedButton(onClick = { openChamberChat(consultantId, consultant) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Написать юристу")
+                        }
+                    }
                     Divider()
                     Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold)
                     if (consultantProfileDocs.isEmpty()) Text("Открытых документов нет.", color = Color.Gray, fontSize = 12.sp)
@@ -1169,6 +1248,50 @@ private fun ChambersScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { selectedConsultant = null; consultantProfileInfo = null }) { Text("Закрыть") } }
+        )
+    }
+    if (chamberChatConsultant != null) {
+        val consultantId = chamberChatConsultant!!.optString("consultant_id").ifBlank { chamberChatConsultant!!.optString("id") }
+        AlertDialog(
+            onDismissRequest = { chamberChatConsultant = null; chamberChatMessages = emptyList() },
+            title = { Text("Чат с юристом") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(chamberChatConsultant!!.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Личная переписка палаты и юриста", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            ApiClient.call("GET", "/api/chamber/consultants/$consultantId/messages", onSuccess = {
+                                chamberChatMessages = it.optJSONArray("messages").objects()
+                            }, onError = { announcementStatus = it })
+                        }) { Text("Обновить") }
+                    }
+                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(chamberChatMessages, key = { it.optString("id") }) { message ->
+                            val own = message.optString("sender_id") == user.optString("id")
+                            Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(9.dp)).padding(9.dp)) {
+                                Text(if (own) "Вы" else message.optString("sender_name"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(message.optString("body"), fontSize = 13.sp)
+                                Text(message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
+                            }
+                        }
+                    }
+                    OutlinedTextField(chamberChatDraft, { chamberChatDraft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val body = chamberChatDraft.trim()
+                    ApiClient.call("POST", "/api/chamber/consultants/$consultantId/messages", JSONObject().put("body", body),
+                        onSuccess = {
+                            chamberChatDraft = ""
+                            ApiClient.call("GET", "/api/chamber/consultants/$consultantId/messages", onSuccess = {
+                                chamberChatMessages = it.optJSONArray("messages").objects()
+                            }, onError = {})
+                        }, onError = { announcementStatus = it })
+                }, enabled = chamberChatDraft.trim().isNotEmpty()) { Text("Отправить") }
+            },
+            dismissButton = { TextButton(onClick = { chamberChatConsultant = null }) { Text("Закрыть") } }
         )
     }
 }
