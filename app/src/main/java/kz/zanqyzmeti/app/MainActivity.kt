@@ -656,8 +656,9 @@ fun ZanQyzmetiApp() {
                 )
             }
             ratingAgreement?.let { request ->
-                ServiceReviewDialog(request, onDismiss = { ratingAgreement = null }, onSubmit = { rating, comment ->
-                    ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/review", JSONObject().put("rating", rating).put("comment", comment),
+                ServiceReviewDialog(request, onDismiss = { ratingAgreement = null }, onSubmit = { rating, comment, quality, deadline, communication, result ->
+                    ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/review",
+                        JSONObject().put("rating", rating).put("comment", comment).put("qualityScore",quality).put("deadlineScore",deadline).put("communicationScore",communication).put("resultScore",result),
                         onSuccess = { ratingAgreement = null; statusText = it.optString("message", "Оценка сохранена."); reload() }, onError = ::notifyError)
                 })
             }
@@ -2143,24 +2144,40 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
 }
 
 @Composable
-private fun ServiceReviewDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit: (Int, String) -> Unit) {
+private fun ServiceReviewDialog(
+    request: JSONObject,
+    onDismiss: () -> Unit,
+    onSubmit: (Int,String,Int,Int,Int,Int) -> Unit
+) {
     var rating by remember { mutableIntStateOf(10) }
+    var quality by remember { mutableIntStateOf(10) }
+    var deadline by remember { mutableIntStateOf(10) }
+    var communication by remember { mutableIntStateOf(10) }
+    var resultScore by remember { mutableIntStateOf(10) }
     var comment by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Оценить участника услуги") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
-                Text("Поставьте оценку от 0 до 10. Она отобразится в профиле участника.", color = Color.Gray, fontSize = 12.sp)
+                Text("Общая оценка от 0 до 10 и четыре отдельных показателя качества.", color = Color.Gray, fontSize = 12.sp)
                 val stars = ((rating / 2.0) + 0.5).toInt().coerceIn(0,5)
                 Text("$rating / 10   " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Slider(value = rating.toFloat(), onValueChange = { rating = it.toInt().coerceIn(0,10) }, valueRange = 0f..10f, steps = 9)
-                OutlinedTextField(comment, { comment = it }, label = { Text("Комментарий (необязательно)") }, minLines = 2, maxLines = 4)
+                Slider(value=rating.toFloat(),onValueChange={rating=it.toInt().coerceIn(0,10)},valueRange=0f..10f,steps=9)
+                Text("Качество услуги: $quality",fontWeight=FontWeight.Medium)
+                Slider(value=quality.toFloat(),onValueChange={quality=it.toInt().coerceIn(0,10)},valueRange=0f..10f,steps=9)
+                Text("Соблюдение сроков: $deadline",fontWeight=FontWeight.Medium)
+                Slider(value=deadline.toFloat(),onValueChange={deadline=it.toInt().coerceIn(0,10)},valueRange=0f..10f,steps=9)
+                Text("Коммуникация: $communication",fontWeight=FontWeight.Medium)
+                Slider(value=communication.toFloat(),onValueChange={communication=it.toInt().coerceIn(0,10)},valueRange=0f..10f,steps=9)
+                Text("Соответствие результата договору: $resultScore",fontWeight=FontWeight.Medium)
+                Slider(value=resultScore.toFloat(),onValueChange={resultScore=it.toInt().coerceIn(0,10)},valueRange=0f..10f,steps=9)
+                OutlinedTextField(comment,{comment=it},label={Text("Комментарий (необязательно)")},minLines=2,maxLines=4)
             }
         },
-        confirmButton = { Button(onClick = { onSubmit(rating, comment.trim()) }) { Text("Сохранить оценку") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+        confirmButton={Button(onClick={onSubmit(rating,comment.trim(),quality,deadline,communication,resultScore)}){Text("Сохранить оценку")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("Отмена")}}
     )
 }
 
