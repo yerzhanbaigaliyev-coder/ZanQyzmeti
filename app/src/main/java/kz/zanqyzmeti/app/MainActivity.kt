@@ -280,6 +280,8 @@ fun ZanQyzmetiApp() {
                             onOffers = ::loadProposals,
                             onComplaint = { complaintRequest = it },
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
+                            onComplete = { request -> ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/completion", JSONObject().put("completionNote", "Юрист отметил выполнение заказа. Просьба проверить результат и подтвердить завершение."), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             busy = busy
                         )
                         "Палаты" -> ChambersScreen(
@@ -539,6 +541,8 @@ private fun RequestsScreen(
     onOffers: (JSONObject) -> Unit,
     onComplaint: (JSONObject) -> Unit,
     onChat: (JSONObject) -> Unit,
+    onComplete: (JSONObject) -> Unit,
+    onConfirmCompletion: (JSONObject) -> Unit,
     busy: Boolean
 ) {
     val role = user.optString("role")
@@ -567,7 +571,9 @@ private fun RequestsScreen(
                         onPropose = { onPropose(item) },
                         onOffers = { onOffers(item) },
                         onComplaint = { onComplaint(item) },
-                        onChat = { onChat(item) }
+                        onChat = { onChat(item) },
+                        onComplete = { onComplete(item) },
+                        onConfirmCompletion = { onConfirmCompletion(item) }
                     )
                 }
             }
@@ -582,7 +588,9 @@ private fun RequestCard(
     onPropose: () -> Unit,
     onOffers: () -> Unit,
     onComplaint: () -> Unit,
-    onChat: () -> Unit
+    onChat: () -> Unit,
+    onComplete: () -> Unit,
+    onConfirmCompletion: () -> Unit
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -597,6 +605,11 @@ private fun RequestCard(
             if (role == "CONSULTANT" && item.optString("status") == "ASSIGNED") {
                 Text("Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с клиентом") }
+                if (item.optString("agreement_status") == "ACTIVE") {
+                    Button(onClick = onComplete, modifier = Modifier.fillMaxWidth()) { Text("Завершить выполнение") }
+                } else if (item.optString("completion_status") == "PENDING") {
+                    Text("Ожидается подтверждение завершения клиентом", color = Blue, fontSize = 12.sp)
+                }
             } else if (role == "CONSULTANT") {
                 Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
                     Text(if (item.optBoolean("my_proposal")) "Вы уже откликнулись" else "Предложить цену")
@@ -609,6 +622,9 @@ private fun RequestCard(
                     if (item.optString("status") == "ASSIGNED") {
                         OutlinedButton(onClick = onChat, modifier = Modifier.weight(1f)) { Text("Чат с юристом") }
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
+                        if (item.optString("completion_status") == "PENDING") {
+                            OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.weight(1f)) { Text("Подтвердить завершение") }
+                        }
                     }
                 }
                 Text("Статус: ${item.optString("status")}", color = Color.Gray, fontSize = 11.sp)
