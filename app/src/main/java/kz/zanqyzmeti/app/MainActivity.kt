@@ -1352,7 +1352,7 @@ private fun ProfileScreen(
                     if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), color = Color.DarkGray, fontSize = 12.sp)
                 }
             }
-            item {
+            if (role == "CONSULTANT") item {
                 Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
                 if (receivedGratitudes.isEmpty()) Text("Пока нет благодарностей.", color = Color.Gray, fontSize = 12.sp)
                 receivedGratitudes.forEach { gratitude ->
