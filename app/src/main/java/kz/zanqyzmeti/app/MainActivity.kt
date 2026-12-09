@@ -478,6 +478,7 @@ fun ZanQyzmetiApp() {
                     onRefresh = { ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                     onSend = { message -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
                     onAttach = { name, mime, base64 -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages/attachment", JSONObject().put("name",name).put("mimeType",mime).put("base64",base64), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
+                    onDeleteAttachment = { id -> ApiClient.call("DELETE", "/api/chat-attachments/$id", JSONObject(), onSuccess = { chatMessages = chatMessages.filterNot { it.optString("attachment_id") == id }; statusText = it.optString("message") }, onError = ::notifyError) },
                     onDismiss = { chatRequest = null })
             }
             extensionRequest?.let { request ->
@@ -1452,6 +1453,7 @@ private fun ChatDialog(
     onRefresh: () -> Unit,
     onSend: (String) -> Unit,
     onAttach: (String,String,String) -> Unit,
+    onDeleteAttachment: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
@@ -1489,8 +1491,11 @@ private fun ChatDialog(
                             Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
                             if (message.optString("attachment_url").startsWith("https://")) {
-                                TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
-                                    Text("Открыть файл: "+message.optString("attachment_name"))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
+                                        Text("Открыть файл: "+message.optString("attachment_name"))
+                                    }
+                                    if (own) TextButton(onClick = { onDeleteAttachment(message.optString("attachment_id")) }) { Text("Удалить", color = Red) }
                                 }
                             }
                         }
