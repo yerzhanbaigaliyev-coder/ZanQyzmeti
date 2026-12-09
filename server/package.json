@@ -3,13 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
     "db:migrate": "node scripts/migrate.js",
     "admin:create": "node scripts/create-admin.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:unit": "node --test test/validation.test.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

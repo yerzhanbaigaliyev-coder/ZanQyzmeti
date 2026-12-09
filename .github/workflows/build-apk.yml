@@ -10,11 +10,31 @@ permissions:
 
 jobs:
   api-tests:
-    name: API validation tests
+    name: API integration tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zanqyzmeti_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d zanqyzmeti_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     defaults:
       run:
         working-directory: server
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/zanqyzmeti_test
+      JWT_SECRET: test-only-signing-secret-do-not-use-outside-ci-123456789
+      JWT_EXPIRES_IN: 1h
+      CORS_ORIGIN: '*'
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -24,6 +44,8 @@ jobs:
           node-version: '24'
       - name: Install API dependencies
         run: npm install --no-audit --no-fund
+      - name: Apply database schema
+        run: npm run db:migrate
       - name: Run API tests
         run: npm test
 

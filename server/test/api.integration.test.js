@@ -1,0 +1,164 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import bcrypt from 'bcryptjs';
+import app from '../src/app.js';
+import { pool } from '../src/db.js';
+
+let server;
+let baseUrl;
+
+async function api(path, method = 'GET', body = undefined, token = undefined) {
+  const response = await fetch(baseUrl + path, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: 'Bearer ' + token } : {})
+    },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const payload = await response.json();
+  return { status: response.status, body: payload };
+}
+
+after(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  await pool.end();
+});
+
+test('client-to-consultant workflow routes a complaint to the assigned chamber', { timeout: 30000 }, async () => {
+  await new Promise((resolve) => {
+    server = app.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const suffix = String(Date.now()).slice(-8);
+  const password = 'Very-safe-test-password-123';
+
+  const clientRegistration = await api('/api/auth/register', 'POST', {
+    fullName: 'CI Test Client',
+    phone: '+7701' + suffix,
+    password,
+    role: 'CLIENT'
+  });
+  assert.equal(clientRegistration.status, 201);
+  const clientToken = clientRegistration.body.token;
+  const clientId = clientRegistration.body.user.id;
+
+  const consultantRegistration = await api('/api/auth/register', 'POST', {
+    fullName: 'CI Test Consultant',
+    phone: '+7702' + suffix,
+    password,
+    role: 'CONSULTANT'
+  });
+  assert.equal(consultantRegistration.status, 201);
+  const consultantId = consultantRegistration.body.user.id;
+  const consultantToken = consultantRegistration.body.token;
+
+  const pendingRequests = await api('/api/requests', 'GET', undefined, consultantToken);
+  assert.equal(pendingRequests.status, 200);
+  assert.equal(pendingRequests.body.requests.length, 0);
+
+  const adminPhone = '+7703' + suffix;
+  const adminPassword = 'CI-admin-password-123456';
+  const adminHash = await bcrypt.hash(adminPassword, 10);
+  await pool.query(
+    "INSERT INTO users(full_name, phone, password_hash, role) VALUES($1,$2,$3,'ADMIN')",
+    ['CI Test Administrator', adminPhone, adminHash]
+  );
+  const adminLogin = await api('/api/auth/login', 'POST', { phone: adminPhone, password: adminPassword });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.body.token;
+
+  const chamberCreated = await api('/api/admin/chambers', 'POST', {
+    name: 'CI Test Legal Consultants Chamber',
+    region: 'Astana'
+  }, adminToken);
+  assert.equal(chamberCreated.status, 201);
+  const chamberId = chamberCreated.body.chamber.id;
+
+  const chamberVerified = await api('/api/admin/chambers/' + chamberId + '/verify', 'POST', {
+    registrySource: 'CI TEST FIXTURE ONLY — simulated registry source, not an official verification'
+  }, adminToken);
+  assert.equal(chamberVerified.status, 200);
+  assert.equal(chamberVerified.body.chamber.registry_verified, true);
+
+  const linked = await api('/api/admin/consultants/' + consultantId + '/chamber', 'PUT', {
+    chamberId
+  }, adminToken);
+  assert.equal(linked.status, 200);
+
+  const verified = await api('/api/admin/consultants/' + consultantId + '/verify', 'POST', {
+    status: 'VERIFIED',
+    note: 'CI test fixture'
+  }, adminToken);
+  assert.equal(verified.status, 200);
+  assert.equal(verified.body.profile.verification_status, 'VERIFIED');
+
+  const requestCreated = await api('/api/requests', 'POST', {
+    title: 'Review of a service agreement',
+    description: 'Please review the service agreement, identify risky clauses and explain suggested amendments.',
+    category: 'Business and contracts',
+    budgetMin: 10000,
+    budgetMax: 50000,
+    region: 'Astana',
+    serviceFormat: 'ONLINE'
+  }, clientToken);
+  assert.equal(requestCreated.status, 201);
+  const requestId = requestCreated.body.request.id;
+
+  const visibleRequests = await api('/api/requests', 'GET', undefined, consultantToken);
+  assert.equal(visibleRequests.status, 200);
+  assert.equal(visibleRequests.body.requests.length, 1);
+
+  const proposalCreated = await api('/api/requests/' + requestId + '/proposals', 'POST', {
+    price: 25000,
+    message: 'I will review the agreement and provide a written list of risks and revisions.'
+  }, consultantToken);
+  assert.equal(proposalCreated.status, 201);
+  const proposalId = proposalCreated.body.proposal.id;
+
+  const proposals = await api('/api/requests/' + requestId + '/proposals', 'GET', undefined, clientToken);
+  assert.equal(proposals.status, 200);
+  assert.equal(proposals.body.proposals.length, 1);
+
+  const accepted = await api('/api/proposals/' + proposalId + '/accept', 'POST', {}, clientToken);
+  assert.equal(accepted.status, 200);
+
+  const complaint = await api('/api/complaints', 'POST', {
+    respondentConsultantId: consultantId,
+    requestId,
+    subject: 'CI test complaint',
+    description: 'This complaint is a test fixture to check that the API routes a client complaint to the assigned consultant chamber.'
+  }, clientToken);
+  assert.equal(complaint.status, 201);
+  assert.equal(complaint.body.complaint.chamber_id, chamberId);
+
+  const chamberAccount = await api('/api/admin/chamber-users', 'POST', {
+    fullName: 'CI Chamber Officer',
+    phone: '+7704' + suffix,
+    password: 'Chamber-test-password-123',
+    chamberId
+  }, adminToken);
+  assert.equal(chamberAccount.status, 201);
+
+  const chamberLogin = await api('/api/auth/login', 'POST', {
+    phone: '+7704' + suffix,
+    password: 'Chamber-test-password-123'
+  });
+  assert.equal(chamberLogin.status, 200);
+
+  const inbox = await api('/api/chamber/complaints', 'GET', undefined, chamberLogin.body.token);
+  assert.equal(inbox.status, 200);
+  assert.equal(inbox.body.complaints.length, 1);
+  assert.equal(inbox.body.complaints[0].id, complaint.body.complaint.id);
+
+  const movedToReview = await api('/api/chamber/complaints/' + complaint.body.complaint.id, 'PATCH', {
+    status: 'UNDER_REVIEW'
+  }, chamberLogin.body.token);
+  assert.equal(movedToReview.status, 200);
+  assert.equal(movedToReview.body.complaint.status, 'UNDER_REVIEW');
+
+  const ownerOnly = await api('/api/requests/' + requestId, 'GET', undefined, consultantToken);
+  assert.equal(ownerOnly.status, 403);
+});
