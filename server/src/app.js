@@ -1723,6 +1723,135 @@ app.put('/api/admin/consultants/:id/chamber', requireAuth, requireRole('ADMIN'),
   res.json({ profile: result.rows[0] });
 }));
 
+/* Smart matching, appointments, case timeline and legal knowledge. */
+app.get('/api/consultants/match', requireAuth, asyncRoute(async (req,res) => {
+  const category=String(req.query.category||'').trim().slice(0,100), region=String(req.query.region||'').trim().slice(0,160);
+  const format=String(req.query.format||'ANY').toUpperCase();
+  const result=await pool.query(`SELECT u.id,u.full_name,u.phone,u.avatar_url,cp.region,cp.experience_years,cp.specialties,cp.bio,cp.office_address,cp.public_status,c.name AS chamber_name,
+    COALESCE(rv.review_count,0)::int AS review_count,COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating,
+    (CASE WHEN $1='' OR EXISTS(SELECT 1 FROM unnest(cp.specialties) sp WHERE sp ILIKE '%'||$1||'%') THEN 45 ELSE 0 END
+     + CASE WHEN $2='' OR COALESCE(cp.region,'') ILIKE '%'||$2||'%' THEN 25 ELSE 0 END
+     + CASE WHEN $3='ANY' OR $3='ONLINE' THEN 10 ELSE 0 END
+     + LEAST(cp.experience_years,10)*2 + LEAST(COALESCE(rv.average_rating,0),10)*1.5)::numeric(5,1) AS match_score
+    FROM consultant_profiles cp JOIN users u ON u.id=cp.user_id LEFT JOIN chambers c ON c.id=cp.chamber_id
+    LEFT JOIN LATERAL (SELECT COUNT(*) AS review_count,AVG(rating) AS average_rating FROM service_reviews WHERE subject_id=u.id) rv ON TRUE
+    WHERE u.status='ACTIVE' AND u.role='CONSULTANT' ORDER BY match_score DESC,average_rating DESC,review_count DESC,u.full_name LIMIT 100`,
+    [category,region,format]);
+  res.json({consultants:result.rows,criteria:{category,region,format}});
+}));
+
+app.post('/api/consultants/me/availability', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const start=new Date(req.body?.startsAt), end=new Date(req.body?.endsAt), format=String(req.body?.serviceFormat||'ONLINE').toUpperCase();
+  const location=typeof req.body?.location==='string'?req.body.location.trim().slice(0,300):null;
+  if(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||start<=new Date()||end<=start||end-start>4*60*60*1000||!['ONLINE','OFFLINE'].includes(format))
+    return res.status(400).json({error:'INVALID_SLOT',message:'Укажите будущий интервал не более 4 часов и формат ONLINE или OFFLINE.'});
+  const result=await pool.query(`INSERT INTO consultation_slots(consultant_id,starts_at,ends_at,service_format,location) VALUES($1,$2,$3,$4,$5) RETURNING *`,
+    [req.user.id,start.toISOString(),end.toISOString(),format,location]);
+  await audit(req.user.id,'CONSULTATION_SLOT_CREATED','CONSULTATION_SLOT',result.rows[0].id);
+  res.status(201).json({slot:result.rows[0],message:'Время консультации опубликовано.'});
+}));
+
+app.get('/api/consultants/:id/availability', requireAuth, asyncRoute(async (req,res) => {
+  const result=await pool.query(`SELECT id,consultant_id,starts_at,ends_at,service_format,location FROM consultation_slots
+    WHERE consultant_id=$1 AND status='OPEN' AND starts_at>NOW() ORDER BY starts_at LIMIT 100`,[req.params.id]);
+  res.json({slots:result.rows});
+}));
+
+app.post('/api/consultations/book', requireAuth, requireRole('CLIENT'), asyncRoute(async (req,res) => {
+  const slotId=String(req.body?.slotId||''), topic=String(req.body?.topic||'').trim().slice(0,500);
+  if(!slotId||topic.length<5) return res.status(400).json({error:'INVALID_BOOKING',message:'Укажите время и тему консультации (не менее 5 символов).'});
+  const booking=await inTransaction(async client=>{
+    const slot=await client.query("SELECT * FROM consultation_slots WHERE id=$1 AND status='OPEN' AND starts_at>NOW() FOR UPDATE",[slotId]);
+    if(!slot.rows[0]) return {error:'SLOT_UNAVAILABLE'};
+    const inserted=await client.query(`INSERT INTO consultation_bookings(slot_id,client_id,consultant_id,topic) VALUES($1,$2,$3,$4) RETURNING *`,
+      [slotId,req.user.id,slot.rows[0].consultant_id,topic]);
+    await client.query("UPDATE consultation_slots SET status='BOOKED' WHERE id=$1",[slotId]);
+    return {booking:inserted.rows[0]};
+  });
+  if(booking.error) return res.status(409).json({error:booking.error,message:'Это время уже занято. Выберите другой слот.'});
+  await pool.query(`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'CONSULTATION_BOOKING','Новая запись на консультацию',$2,'CONSULTATION_BOOKING',$3)`,
+    [booking.booking.consultant_id,topic,booking.booking.id]);
+  await audit(req.user.id,'CONSULTATION_BOOKED','CONSULTATION_BOOKING',booking.booking.id);
+  res.status(201).json({booking:booking.booking,message:'Запрос на консультацию отправлен специалисту.'});
+}));
+
+app.get('/api/consultations/mine', requireAuth, asyncRoute(async (req,res) => {
+  if(!['CLIENT','CONSULTANT'].includes(req.user.role)) return res.status(403).json({error:'ROLE_FORBIDDEN'});
+  const column=req.user.role==='CLIENT'?'b.client_id':'b.consultant_id';
+  const result=await pool.query(`SELECT b.id,b.topic,b.status,b.created_at,b.client_id,b.consultant_id,cl.full_name AS client_name,co.full_name AS consultant_name,
+    s.starts_at,s.ends_at,s.service_format,s.location FROM consultation_bookings b JOIN consultation_slots s ON s.id=b.slot_id
+    JOIN users cl ON cl.id=b.client_id JOIN users co ON co.id=b.consultant_id WHERE ${column}=$1 ORDER BY s.starts_at DESC LIMIT 200`,[req.user.id]);
+  res.json({bookings:result.rows});
+}));
+
+app.patch('/api/consultations/:id/respond', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const decision=String(req.body?.decision||'').toUpperCase();
+  if(!['CONFIRMED','CANCELLED'].includes(decision)) return res.status(400).json({error:'INVALID_DECISION'});
+  const result=await inTransaction(async client=>{
+    const found=await client.query('SELECT * FROM consultation_bookings WHERE id=$1 AND consultant_id=$2 FOR UPDATE',[req.params.id,req.user.id]);
+    if(!found.rows[0]||found.rows[0].status!=='PENDING') return null;
+    const updated=await client.query('UPDATE consultation_bookings SET status=$2,updated_at=NOW() WHERE id=$1 RETURNING *',[req.params.id,decision]);
+    if(decision==='CANCELLED') await client.query("UPDATE consultation_slots SET status='OPEN' WHERE id=$1",[found.rows[0].slot_id]);
+    return updated.rows[0];
+  });
+  if(!result) return res.status(404).json({error:'BOOKING_NOT_FOUND_OR_FINAL'});
+  await pool.query(`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'CONSULTATION_DECISION',$2,$3,'CONSULTATION_BOOKING',$4)`,
+    [result.client_id,decision==='CONFIRMED'?'Консультация подтверждена':'Консультация отменена',
+     decision==='CONFIRMED'?'Специалист подтвердил выбранное время.':'Специалист отменил запись. Выберите другое время.',result.id]);
+  res.json({booking:result,message:decision==='CONFIRMED'?'Запись подтверждена.':'Запись отменена.'});
+}));
+
+app.get('/api/knowledge/articles', requireAuth, asyncRoute(async (req,res) => {
+  const category=String(req.query.category||'').trim().slice(0,100);
+  const result=await pool.query(`SELECT slug,title,category,summary,source_url,verified_at,updated_at FROM knowledge_articles WHERE $1='' OR category=$1 ORDER BY category,title`,[category]);
+  res.json({articles:result.rows});
+}));
+app.get('/api/knowledge/articles/:slug', requireAuth, asyncRoute(async (req,res) => {
+  const result=await pool.query('SELECT slug,title,category,summary,content,source_url,verified_at,updated_at FROM knowledge_articles WHERE slug=$1',[req.params.slug]);
+  if(!result.rows[0]) return res.status(404).json({error:'ARTICLE_NOT_FOUND'});
+  res.json({article:result.rows[0]});
+}));
+
+app.get('/api/requests/:id/timeline', requireAuth, asyncRoute(async (req,res) => {
+  const request=await pool.query(`SELECT r.client_id,r.assigned_consultant_id,cp.chamber_id FROM service_requests r
+    LEFT JOIN consultant_profiles cp ON cp.user_id=r.assigned_consultant_id WHERE r.id=$1`,[req.params.id]);
+  const r=request.rows[0], chamberAllowed=req.user.role==='CHAMBER'&&r?.chamber_id===req.user.chamber_id;
+  if(!r||(![r.client_id,r.assigned_consultant_id].includes(req.user.id)&&!chamberAllowed&&req.user.role!=='ADMIN'))
+    return res.status(403).json({error:'TIMELINE_FORBIDDEN'});
+  const result=await pool.query(`SELECT e.id,e.event_type,e.title,e.details,e.created_at,u.full_name AS actor_name
+    FROM service_case_events e LEFT JOIN users u ON u.id=e.actor_id WHERE e.request_id=$1 ORDER BY e.created_at ASC`,[req.params.id]);
+  res.json({events:result.rows});
+}));
+app.post('/api/requests/:id/timeline', requireAuth, asyncRoute(async (req,res) => {
+  const request=await pool.query('SELECT client_id,assigned_consultant_id FROM service_requests WHERE id=$1',[req.params.id]);
+  const r=request.rows[0];
+  if(!r||![r.client_id,r.assigned_consultant_id].includes(req.user.id)) return res.status(403).json({error:'TIMELINE_FORBIDDEN'});
+  const title=String(req.body?.title||'').trim().slice(0,180), details=String(req.body?.details||'').trim().slice(0,2000);
+  if(title.length<3) return res.status(400).json({error:'INVALID_EVENT',message:'Название события должно содержать не менее 3 символов.'});
+  const result=await pool.query(`INSERT INTO service_case_events(request_id,actor_id,event_type,title,details) VALUES($1,$2,'NOTE',$3,$4) RETURNING *`,
+    [req.params.id,req.user.id,title,details]);
+  res.status(201).json({event:result.rows[0]});
+}));
+
+app.post('/api/assistant/triage', requireAuth, asyncRoute(async (req,res) => {
+  const question=String(req.body?.question||'').trim().slice(0,3000);
+  if(question.length<10) return res.status(400).json({error:'QUESTION_TOO_SHORT',message:'Опишите ситуацию подробнее (от 10 символов).'});
+  const text=question.toLowerCase(), categories=[
+    {name:'Семейное право',keys:['развод','алименты','ребен','брак','опека']},
+    {name:'Трудовое право',keys:['работ','увольнен','зарплат','трудов']},
+    {name:'Гражданские споры',keys:['долг','договор','ущерб','деньг','займ']},
+    {name:'Жилищные вопросы',keys:['квартир','жиль','ипотек','аренд']},
+    {name:'Административные вопросы',keys:['штраф','полици','госорган','административ']},
+    {name:'Судебное производство',keys:['суд','иск','апелляц','исполнитель','пристав']}
+  ];
+  const match=categories.find(c=>c.keys.some(k=>text.includes(k)));
+  res.json({category:match?.name||'Общая юридическая консультация',
+    checklist:['Запишите последовательность событий и важные даты.','Соберите договоры, уведомления, решения и переписку по вопросу.',
+      'Отметьте ближайшие процессуальные или договорные сроки.','Не передавайте третьим лицам пароли, SMS-коды и доступ к банковским приложениям.'],
+    next_step:'Разместите заявку в приложении и приложите только необходимые документы после выбора специалиста.',
+    disclaimer:'Это автоматическая предварительная сортировка по ключевым словам, а не искусственный интеллект и не юридическое заключение. Проверьте сроки и нормы с квалифицированным специалистом.'});
+}));
+
 app.post('/api/admin/chamber-users', requireAuth, requireRole('ADMIN'), asyncRoute(async (req, res) => {
   const fullName = String(req.body?.fullName || '').trim();
   const phone = String(req.body?.phone || '').trim();
