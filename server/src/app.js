@@ -192,6 +192,28 @@ app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
   res.status(201).json({documents:savedDocs,message:'Документы добавлены в профиль.'});
 }));
 
+app.post('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
+  if (!['CLIENT','CONSULTANT','CHAMBER'].includes(req.user.role)) return res.status(403).json({error:'AVATAR_NOT_ALLOWED'});
+  const mimeType = req.body?.mimeType;
+  const base64 = req.body?.base64;
+  if (!['image/jpeg','image/png'].includes(mimeType) || typeof base64 !== 'string') return res.status(400).json({error:'INVALID_AVATAR',message:'Выберите фотографию JPG или PNG.'});
+  const ownerId = req.user.role === 'CHAMBER' ? req.user.chamber_id : req.user.id;
+  if (!ownerId) return res.status(400).json({error:'PROFILE_NOT_READY'});
+  const saved = await saveProfileDocument({ownerType:'AVATAR',ownerId,name:'avatar',mimeType,base64});
+  await pool.query('UPDATE users SET avatar_url=$2 WHERE id=$1',[req.user.id,saved.storagePath]);
+  await audit(req.user.id,'PROFILE_AVATAR_UPDATED','USER',req.user.id);
+  const url = await createDocumentSignedUrl(saved.storagePath,3600);
+  res.status(201).json({message:'Фотография профиля сохранена.',avatarPath:saved.storagePath,url});
+}));
+
+app.get('/api/profile/avatar/url', requireAuth, asyncRoute(async (req,res) => {
+  const result = await pool.query('SELECT avatar_url FROM users WHERE id=$1',[req.user.id]);
+  const storagePath = result.rows[0]?.avatar_url;
+  if (!storagePath) return res.status(404).json({error:'AVATAR_NOT_FOUND',message:'Фото профиля ещё не добавлено.'});
+  const url = await createDocumentSignedUrl(storagePath,3600);
+  res.json({url,expiresIn:3600});
+}));
+
 app.get('/api/my/documents', requireAuth, asyncRoute(async (req,res) => {
   const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
   const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
