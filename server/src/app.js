@@ -462,7 +462,7 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
     return res.status(400).json({ error: 'REQUEST_REQUIRED', message: 'Жалоба должна быть связана с заявкой, по которой клиент работал с консультантом.' });
   }
   const relation = await pool.query(
-    `SELECT r.id, r.assigned_consultant_id, cp.chamber_id, cp.verification_status
+    `SELECT r.id, r.assigned_consultant_id, cp.chamber_id, cp.verification_status, cp.membership_status
      FROM service_requests r
      JOIN consultant_profiles cp ON cp.user_id = r.assigned_consultant_id
      WHERE r.id = $1 AND r.client_id = $2`,
@@ -472,7 +472,7 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
   if (!target || target.assigned_consultant_id !== data.respondentConsultantId) {
     return res.status(400).json({ error: 'REQUEST_MISMATCH', message: 'Заявка не связана с этим клиентом и консультантом.' });
   }
-  if (target.verification_status !== 'VERIFIED' || !target.chamber_id) {
+  if ((target.verification_status !== 'VERIFIED' && target.membership_status !== 'ACTIVE') || !target.chamber_id) {
     return res.status(409).json({ error: 'NO_CHAMBER', message: 'Для консультанта не подтверждена палата.' });
   }
   const result = await pool.query(
