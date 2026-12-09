@@ -268,6 +268,13 @@ app.get('/api/chambers/:id/documents', asyncRoute(async (req,res) => {
   res.json({documents:result.rows});
 }));
 
+app.get('/api/profile-documents/:id/url', requireAuth, asyncRoute(async (req,res) => {
+  const result=await pool.query("SELECT storage_path FROM profile_documents WHERE id=$1 AND visibility='PUBLIC'",[req.params.id]);
+  if(!result.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND'});
+  const url=await createDocumentSignedUrl(result.rows[0].storage_path,300);
+  res.json({url,expiresIn:300});
+}));
+
 app.get('/api/profile-documents/:id/open', requireAuth, asyncRoute(async (req,res) => {
   const result=await pool.query('SELECT storage_path FROM profile_documents WHERE id=$1 AND visibility=\'PUBLIC\'',[req.params.id]);
   if(!result.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND'});
