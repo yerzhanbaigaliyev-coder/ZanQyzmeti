@@ -341,13 +341,140 @@ app.get('/api/profile-documents/:id/open', requireAuth, asyncRoute(async (req,re
 
 app.get('/api/chambers', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT id, name, region, phone, email, registry_number, registry_verified, status,
-            registry_source, registry_checked_at
-     FROM chambers WHERE status <> 'INACTIVE' ORDER BY name`
+    `WITH member_scores AS (
+       SELECT cp.chamber_id, COUNT(DISTINCT u.id)::int AS member_count,
+              COUNT(sr.id)::int AS member_rating_count, AVG(sr.rating) AS member_average
+       FROM consultant_profiles cp
+       JOIN users u ON u.id=cp.user_id AND u.status='ACTIVE'
+       LEFT JOIN service_reviews sr ON sr.subject_id=u.id
+       WHERE cp.membership_status='ACTIVE'
+       GROUP BY cp.chamber_id
+     ), complaint_scores AS (
+       SELECT chamber_id, COUNT(*)::int AS complaint_count,
+              COUNT(*) FILTER (WHERE status='RESOLVED')::int AS resolved_count,
+              COUNT(*) FILTER (WHERE status IN ('RESOLVED','REJECTED'))::int AS closed_count
+       FROM complaints GROUP BY chamber_id
+     )
+     SELECT c.id,c.name,c.region,c.phone,c.email,c.registry_number,c.registry_verified,c.status,
+            c.registry_source,c.registry_checked_at,
+            COALESCE(ms.member_count,0)::int AS member_count,
+            COALESCE(ms.member_rating_count,0)::int AS member_rating_count,
+            ROUND(ms.member_average::numeric,2) AS member_average,
+            COALESCE(cs.complaint_count,0)::int AS complaint_count,
+            COALESCE(cs.resolved_count,0)::int AS resolved_complaints,
+            COALESCE(cs.closed_count,0)::int AS closed_complaints,
+            CASE WHEN COALESCE(cs.closed_count,0)>0
+              THEN ROUND((cs.resolved_count::numeric / cs.closed_count::numeric)*100,1)
+              ELSE NULL END AS complaint_resolution_rate,
+            CASE
+              WHEN COALESCE(ms.member_rating_count,0)>0 AND COALESCE(cs.closed_count,0)>0
+                THEN ROUND((0.7*ms.member_average + 0.3*(cs.resolved_count::numeric/cs.closed_count::numeric)*10)::numeric,2)
+              WHEN COALESCE(ms.member_rating_count,0)>0 THEN ROUND(ms.member_average::numeric,2)
+              WHEN COALESCE(cs.closed_count,0)>0 THEN ROUND((cs.resolved_count::numeric/cs.closed_count::numeric*10)::numeric,2)
+              ELSE NULL
+            END AS chamber_rating
+     FROM chambers c
+     LEFT JOIN member_scores ms ON ms.chamber_id=c.id
+     LEFT JOIN complaint_scores cs ON cs.chamber_id=c.id
+     WHERE c.status <> 'INACTIVE'
+     ORDER BY chamber_rating DESC NULLS LAST,c.name`
   );
   res.json({ chambers: result.rows });
 }));
 
+
+/* Private direct conversation between a chamber and its active member consultant. */
+async function chamberConsultantPair(chamberId, consultantId) {
+  const result = await pool.query(
+    `SELECT cp.chamber_id FROM consultant_profiles cp
+     JOIN users u ON u.id=cp.user_id
+     WHERE cp.user_id=$1 AND cp.chamber_id=$2 AND cp.membership_status='ACTIVE'
+       AND u.role='CONSULTANT' AND u.status='ACTIVE'`,
+    [consultantId,chamberId]
+  );
+  return result.rows.length > 0;
+}
+app.get('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const chamberId=req.user.role==='CHAMBER'?req.user.chamber_id:null;
+  const consultantId=req.params.id;
+  const allowed=req.user.role==='CHAMBER'
+    ? await chamberConsultantPair(chamberId,consultantId)
+    : req.user.role==='CONSULTANT' && req.user.id===consultantId
+      ? await chamberConsultantPair(req.user.chamber_id,consultantId)
+      : false;
+  if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Переписка доступна только палате и её действующему члену.'});
+  const result=await pool.query(
+    `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,u.role AS sender_role
+     FROM chamber_consultant_messages m JOIN users u ON u.id=m.sender_id
+     WHERE m.chamber_id=$1 AND m.consultant_id=$2 ORDER BY m.created_at ASC LIMIT 500`,
+    [req.user.role==='CHAMBER'?chamberId:req.user.chamber_id,consultantId]
+  );
+  res.json({messages:result.rows});
+}));
+app.post('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const body=typeof req.body?.body==='string'?req.body.body.trim():'';
+  if(!body || body.length>5000) return res.status(400).json({error:'INVALID_MESSAGE',message:'Сообщение должно содержать от 1 до 5000 символов.'});
+  const consultantId=req.params.id;
+  const chamberId=req.user.role==='CHAMBER'?req.user.chamber_id:req.user.chamber_id;
+  const allowed=await chamberConsultantPair(chamberId,consultantId) &&
+    (req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId));
+  if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Нет доступа к этой переписке.'});
+  const saved=await pool.query(
+    'INSERT INTO chamber_consultant_messages(chamber_id,consultant_id,sender_id,body) VALUES($1,$2,$3,$4) RETURNING id,sender_id,body,created_at',
+    [chamberId,consultantId,req.user.id,body]
+  );
+  const recipientIds=req.user.role==='CHAMBER'
+    ? [consultantId]
+    : (await pool.query("SELECT id FROM users WHERE role='CHAMBER' AND chamber_id=$1 AND status='ACTIVE'",[chamberId])).rows.map(x=>x.id);
+  for(const recipient of recipientIds) await pool.query(
+    "INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'CHAMBER_DIRECT_MESSAGE','Сообщение от палаты',$2,'CONSULTANT',$3)",
+    [recipient,body.slice(0,180),consultantId]
+  );
+  res.status(201).json({message:saved.rows[0]});
+}));
+
+/* One announcement is stored once and delivered to every active member. */
+app.get('/api/chamber/announcements', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if(!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const result=await pool.query(
+    'SELECT id,title,body,created_at FROM chamber_announcements WHERE chamber_id=$1 ORDER BY created_at DESC LIMIT 100',
+    [req.user.chamber_id]
+  );
+  res.json({announcements:result.rows});
+}));
+app.get('/api/consultant/chamber-announcements', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const result=await pool.query(
+    `SELECT a.id,a.title,a.body,a.created_at,c.name AS chamber_name
+     FROM chamber_announcements a JOIN consultant_profiles cp ON cp.chamber_id=a.chamber_id
+     JOIN chambers c ON c.id=a.chamber_id
+     WHERE cp.user_id=$1 AND cp.membership_status='ACTIVE'
+     ORDER BY a.created_at DESC LIMIT 100`,
+    [req.user.id]
+  );
+  res.json({announcements:result.rows});
+}));
+app.post('/api/chamber/announcements', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if(!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const title=typeof req.body?.title==='string'?req.body.title.trim():'';
+  const body=typeof req.body?.body==='string'?req.body.body.trim():'';
+  if(title.length<3 || title.length>160 || body.length<5 || body.length>5000)
+    return res.status(400).json({error:'INVALID_ANNOUNCEMENT',message:'Заголовок: 3–160 символов, текст: 5–5000 символов.'});
+  const saved=await pool.query(
+    'INSERT INTO chamber_announcements(chamber_id,author_id,title,body) VALUES($1,$2,$3,$4) RETURNING id,title,body,created_at',
+    [req.user.chamber_id,req.user.id,title,body]
+  );
+  const members=await pool.query(
+    `SELECT u.id FROM users u JOIN consultant_profiles cp ON cp.user_id=u.id
+     WHERE cp.chamber_id=$1 AND cp.membership_status='ACTIVE' AND u.role='CONSULTANT' AND u.status='ACTIVE'`,
+    [req.user.chamber_id]
+  );
+  for(const member of members.rows) await pool.query(
+    "INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'CHAMBER_ANNOUNCEMENT',$2,$3,'CHAMBER_ANNOUNCEMENT',$4)",
+    [member.id,title,body.slice(0,180),saved.rows[0].id]
+  );
+  await audit(req.user.id,'CHAMBER_ANNOUNCEMENT_PUBLISHED','CHAMBER_ANNOUNCEMENT',saved.rows[0].id,{recipients:members.rows.length});
+  res.status(201).json({announcement:saved.rows[0],recipients:members.rows.length,message:'Объявление опубликовано и направлено всем действующим членам палаты.'});
+}));
 
 app.post('/api/consultants/me/chamber-request', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
   const chamberId = req.body?.chamberId;
