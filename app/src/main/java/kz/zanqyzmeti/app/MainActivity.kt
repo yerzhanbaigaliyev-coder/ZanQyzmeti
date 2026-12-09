@@ -304,6 +304,20 @@ fun ZanQyzmetiApp() {
         }, onError = ::notifyError)
     }
 
+    fun acceptComplaint(item: JSONObject) {
+        val id = item.optString("id")
+        ApiClient.call("PATCH", "/api/chamber/complaints/$id", JSONObject().put("status", "UNDER_REVIEW"),
+            onSuccess = {
+                statusText = "Жалоба принята в рассмотрение."
+                val opened = JSONObject(item.toString()).put("status", "UNDER_REVIEW")
+                complaintChat = opened
+                ApiClient.call("GET", "/api/complaints/$id/messages",
+                    onSuccess = { complaintMessages = it.optJSONArray("messages").objects() },
+                    onError = ::notifyError)
+                reload()
+            }, onError = ::notifyError)
+    }
+
     MaterialTheme(
         colorScheme = lightColorScheme(primary = Navy, secondary = Blue, background = Pale, surface = Color.White)
     ) {
@@ -389,6 +403,7 @@ fun ZanQyzmetiApp() {
                         "Жалобы" -> ComplaintsScreen(
                             role = user!!.optString("role"), complaints = complaints,
                             onRefresh = ::reload,
+                            onAccept = ::acceptComplaint,
                             onOpenChat = { item ->
                                 complaintChat = item
                                 ApiClient.call("GET", "/api/complaints/${item.optString("id")}/messages", onSuccess = { complaintMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError)
@@ -452,10 +467,7 @@ fun ZanQyzmetiApp() {
                             },
                             onViewConsultantDocuments = { id, title -> loadProfileDocuments(id, title) },
                             onUpdateComplaint = { id ->
-                                val body = JSONObject().put("status", "UNDER_REVIEW")
-                                ApiClient.call("PATCH", "/api/chamber/complaints/$id", body,
-                                    onSuccess = { statusText = "Жалоба принята в рассмотрение."; reload() },
-                                    onError = ::notifyError)
+                                complaints.firstOrNull { it.optString("id") == id }?.let(::acceptComplaint)
                             }
                         )
                         "Профиль" -> ProfileScreen(
@@ -1635,6 +1647,102 @@ private fun roleLabel(role: String): String = when (role) {
     "CHAMBER" -> "Палата"
     "ADMIN" -> "Администратор"
     else -> role
+}
+
+
+@Composable
+private fun ComplaintsScreen(
+    role: String,
+    complaints: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onAccept: (JSONObject) -> Unit,
+    onOpenChat: (JSONObject) -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Жалобы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+        }
+        if (complaints.isEmpty()) {
+            Text("Жалоб пока нет.", color = Color.Gray, modifier = Modifier.padding(top = 12.dp))
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                items(complaints, key = { it.optString("id") }) { item ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(item.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
+                            if (item.optString("client_name").isNotBlank())
+                                Text("Заявитель: "+item.optString("client_name"), color = Color.Gray, fontSize = 12.sp)
+                            if (item.optString("consultant_name").isNotBlank())
+                                Text("Юрист: "+item.optString("consultant_name"), color = Color.Gray, fontSize = 12.sp)
+                            if (item.optString("chamber_name").isNotBlank())
+                                Text("Палата: "+item.optString("chamber_name"), color = Color.Gray, fontSize = 12.sp)
+                            Text(item.optString("description"), fontSize = 13.sp)
+                            Text("Статус: "+statusLabel(item.optString("status")), color = Blue, fontSize = 12.sp)
+                            if (role == "CHAMBER" && item.optString("status") == "NEW") {
+                                Button(onClick = { onAccept(item) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Принять в рассмотрение")
+                                }
+                            } else if (item.optString("status") == "NEW") {
+                                Text("Чат откроется после принятия жалобы палатой.", color = Color.Gray, fontSize = 12.sp)
+                            } else {
+                                OutlinedButton(onClick = { onOpenChat(item) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Открыть чат рассмотрения")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComplaintChatDialog(
+    complaint: JSONObject,
+    user: JSONObject,
+    messages: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onSend: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Обсуждение жалобы") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(complaint.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
+                Text("Общий чат заявителя, юриста и палаты", color = Color.Gray, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Статус: "+statusLabel(complaint.optString("status")), modifier = Modifier.weight(1f), color = Blue, fontSize = 11.sp)
+                    TextButton(onClick = onRefresh) { Text("Обновить") }
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(messages, key = { it.optString("id") }) { message ->
+                        val own = message.optString("sender_id") == user.optString("id")
+                        val roleName = when (message.optString("sender_role")) {
+                            "CLIENT" -> "Заявитель"
+                            "CONSULTANT" -> "Юрист"
+                            "CHAMBER" -> "Представитель палаты"
+                            else -> message.optString("sender_name", "Участник")
+                        }
+                        Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
+                            Text(if (own) "Вы" else roleName+" · "+message.optString("sender_name"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
+                            Text(message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
+                        }
+                    }
+                }
+                OutlinedTextField(value = draft, onValueChange = { draft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSend(draft.trim()); draft = "" }, enabled = draft.trim().isNotEmpty()) { Text("Отправить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
 }
 
 @Composable
