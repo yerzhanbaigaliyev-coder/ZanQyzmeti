@@ -619,7 +619,7 @@ async function createMembershipDueReminders(consultantId) {
     await pool.query(
       `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
        SELECT $1,$2,$3,$4,'CHAMBER_MEMBERSHIP',$5
-       WHERE CURRENT_DATE = $6::date - ($7::int * INTERVAL '1 day')
+       WHERE CURRENT_DATE >= $6::date - ($7::int * INTERVAL '1 day')
          AND NOT EXISTS (SELECT 1 FROM app_notifications n WHERE n.user_id=$1 AND n.type=$2 AND n.entity_id=$5)`,
       [consultantId,type,stage.title,stage.body,row.id,row.next_due_date,stage.days]);
   }
