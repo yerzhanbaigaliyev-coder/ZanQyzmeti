@@ -600,21 +600,78 @@ private fun ChambersScreen(
     user: JSONObject,
     chambers: List<JSONObject>,
     complaints: List<JSONObject>,
+    memberships: List<JSONObject>,
+    consultantDirectory: List<JSONObject>,
     onRefresh: () -> Unit,
+    onSearchConsultants: (String) -> Unit,
+    onInvite: (String) -> Unit,
+    onMembershipDecision: (String, String) -> Unit,
+    onApplyMembership: (String) -> Unit,
+    onAcceptInvitation: (String, Boolean) -> Unit,
     onUpdateComplaint: (String) -> Unit
 ) {
-    val isChamber = user.optString("role") == "CHAMBER"
+    val role = user.optString("role")
+    val isChamber = role == "CHAMBER"
+    val isConsultant = role == "CONSULTANT"
+    var search by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (isChamber) "Жалобы палаты" else "Палаты", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.weight(1f))
+            Text(
+                when (role) {
+                    "CHAMBER" -> "Кабинет палаты"
+                    "CONSULTANT" -> "Палаты и членство"
+                    else -> "Палаты"
+                },
+                fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.weight(1f)
+            )
             IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
         }
-        Text(
-            if (isChamber) "Обращения, направленные в вашу палату" else "Показываются только записи, прошедшие проверку администратора.",
-            fontSize = 12.sp, color = Color.Gray
-        )
         if (isChamber) {
-            LazyColumn(contentPadding = PaddingValues(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Text("Поиск зарегистрированных консультантов", color = Navy, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = search, onValueChange = { search = it },
+                        label = { Text("ФИО или номер телефона") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    Button(onClick = { onSearchConsultants(search) }, enabled = search.trim().length >= 2, modifier = Modifier.fillMaxWidth()) {
+                        Text("Найти консультанта")
+                    }
+                }
+                if (consultantDirectory.isNotEmpty()) {
+                    item { Text("Результаты поиска", color = Navy, fontWeight = FontWeight.Bold) }
+                    items(consultantDirectory, key = { it.optString("id") }) { consultant ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                                Text("Телефон: ${consultant.optString("phone")}", color = Color.Gray, fontSize = 12.sp)
+                                Text("Регион: ${consultant.optString("region", "не указан")} · Стаж: ${consultant.optInt("experience_years")} лет", fontSize = 12.sp)
+                                OutlinedButton(onClick = { onInvite(consultant.optString("id")) }) { Text("Пригласить в палату") }
+                            }
+                        }
+                    }
+                }
+                item { Text("Заявки и членство", color = Navy, fontWeight = FontWeight.Bold) }
+                if (memberships.isEmpty()) item { Text("Заявок на вступление пока нет.", color = Color.Gray) }
+                items(memberships, key = { it.optString("id") }) { membership ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(membership.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                            Text("Телефон: ${membership.optString("phone")}", color = Color.Gray, fontSize = 12.sp)
+                            Text("Стаж: ${membership.optInt("experience_years")} лет · Регион: ${membership.optString("region", "не указан")}", fontSize = 12.sp)
+                            Text("Статус: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
+                            if (membership.optString("status") == "REQUESTED") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { onMembershipDecision(membership.optString("id"), "ACCEPT") }) { Text("Принять") }
+                                    OutlinedButton(onClick = { onMembershipDecision(membership.optString("id"), "REJECT") }) { Text("Отклонить") }
+                                }
+                            }
+                        }
+                    }
+                }
+                item { Text("Жалобы клиентов", color = Navy, fontWeight = FontWeight.Bold) }
+                if (complaints.isEmpty()) item { Text("Новых жалоб нет.", color = Color.Gray) }
                 items(complaints, key = { it.optString("id") }) { complaint ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -623,31 +680,76 @@ private fun ChambersScreen(
                             Text(complaint.optString("description"), fontSize = 13.sp)
                             Text("Статус: ${complaint.optString("status")}", color = Blue, fontSize = 12.sp)
                             if (complaint.optString("status") == "NEW") {
-                                OutlinedButton(onClick = { onUpdateComplaint(complaint.optString("id")) }) {
-                                    Text("Принять в рассмотрение")
-                                }
+                                OutlinedButton(onClick = { onUpdateComplaint(complaint.optString("id")) }) { Text("Принять в рассмотрение") }
                             }
                         }
                     }
                 }
             }
+        } else if (isConsultant) {
+            LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item { Text("Моё членство", color = Navy, fontWeight = FontWeight.Bold) }
+                if (memberships.isEmpty()) item { Text("Вы ещё не подавали заявки и не получали приглашения.", color = Color.Gray, fontSize = 12.sp) }
+                items(memberships, key = { it.optString("id") }) { membership ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(membership.optString("chamber_name"), color = Navy, fontWeight = FontWeight.Bold)
+                            Text(membership.optString("region"), color = Color.Gray, fontSize = 12.sp)
+                            Text("Статус членства: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
+                            if (membership.optString("status") == "INVITED") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { onAcceptInvitation(membership.optString("id"), true) }) { Text("Принять приглашение") }
+                                    OutlinedButton(onClick = { onAcceptInvitation(membership.optString("id"), false) }) { Text("Отклонить") }
+                                }
+                            }
+                            if (membership.optBoolean("registry_verified")) Text("Палата: сведения о реестре подтверждены", color = Blue, fontSize = 11.sp)
+                            else Text("Палата: сведения о государственном реестре ещё не подтверждены", color = Red, fontSize = 11.sp)
+                        }
+                    }
+                }
+                item { Text("Выберите палату для вступления", color = Navy, fontWeight = FontWeight.Bold) }
+                items(chambers, key = { it.optString("id") }) { chamber ->
+                    val current = memberships.firstOrNull { it.optString("chamber_id") == chamber.optString("id") }
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
+                            Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
+                            Text(
+                                if (chamber.optBoolean("registry_verified")) "Государственный реестр: подтверждён"
+                                else "Государственный реестр: ожидает проверки",
+                                color = if (chamber.optBoolean("registry_verified")) Blue else Red, fontSize = 11.sp
+                            )
+                            when (current?.optString("status")) {
+                                "REQUESTED" -> Text("Заявка уже направлена", color = Blue)
+                                "ACTIVE" -> Text("Вы состоите в этой палате", color = Blue)
+                                "INVITED" -> Text("Палата отправила вам приглашение", color = Blue)
+                                else -> OutlinedButton(onClick = { onApplyMembership(chamber.optString("id")) }) { Text("Подать заявку на вступление") }
+                            }
+                        }
+                    }
+                }
+                if (chambers.isEmpty()) item { Text("Палаты пока не зарегистрированы.", color = Color.Gray) }
+            }
         } else {
-            LazyColumn(contentPadding = PaddingValues(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(chambers, key = { it.optString("id") }) { chamber ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
-                            Text("Сведения проверены", color = Blue, fontSize = 11.sp)
+                            Text(
+                                if (chamber.optBoolean("registry_verified")) "Сведения о реестре подтверждены"
+                                else "Сведения о государственном реестре ожидают проверки",
+                                color = if (chamber.optBoolean("registry_verified")) Blue else Red, fontSize = 11.sp
+                            )
                         }
                     }
                 }
-                if (chambers.isEmpty()) item { Text("Подтверждённые палаты пока не добавлены.", color = Color.Gray) }
+                if (chambers.isEmpty()) item { Text("Палаты пока не зарегистрированы.", color = Color.Gray) }
             }
         }
     }
 }
-
 @Composable
 private fun ProfileScreen(
     user: JSONObject,
