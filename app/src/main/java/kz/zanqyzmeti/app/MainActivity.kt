@@ -1,6 +1,7 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.graphics.BitmapFactory
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
@@ -11,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,6 +33,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,8 +89,8 @@ private object ApiClient {
             try {
                 connection = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
                     requestMethod = method
-                    connectTimeout = 12000
-                    readTimeout = 15000
+                    connectTimeout = 45000
+                    readTimeout = 60000
                     setRequestProperty("Accept", "application/json")
                     token?.let { setRequestProperty("Authorization", "Bearer $it") }
                     if (body != null) {
@@ -270,7 +274,7 @@ fun ZanQyzmetiApp() {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = Color.White) {
-                        listOf("Главная", "Заявки", "Палаты", "Профиль").forEach { item ->
+                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Профиль") else listOf("Главная", "Заявки", "Палаты", "Профиль")).forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
                                 onClick = { tab = item; statusText = "" },
@@ -707,8 +711,10 @@ private fun RequestCard(
                         Text("Отклики: ${item.optInt("proposals_count")}")
                     }
                     if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
-                        OutlinedButton(onClick = onChat, modifier = Modifier.weight(1f)) { Text("Чат с юристом") }
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
+                    }
+                    if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
+                        Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с юристом") }
                         OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы юриста") }
                     }
                 }
@@ -914,29 +920,98 @@ private fun ProfileScreen(
             }, onError = {})
         }
     }
+    var uploadStatus by remember { mutableStateOf("") }
+    var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+                if (mime !in listOf("image/jpeg", "image/png")) {
+                    uploadStatus = "Для фотографии выберите JPG или PNG."
+                } else {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+                    if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) {
+                        uploadStatus = "Фото пустое или превышает 4 МБ."
+                    } else {
+                        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        ApiClient.call("POST", "/api/profile/avatar",
+                            JSONObject().put("mimeType", mime).put("base64", encoded),
+                            onSuccess = { response ->
+                                uploadStatus = response.optString("message", "Фото профиля сохранено.")
+                                val url = response.optString("url")
+                                if (url.startsWith("https://")) Thread {
+                                    try {
+                                        val bitmap = URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+                                        (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
+                                    } catch (_: Exception) { }
+                                }.start()
+                                user.put("avatar_url", response.optString("avatarPath"))
+                            },
+                            onError = { uploadStatus = it })
+                    }
+                }
+            } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось прочитать фотографию." }
+        }
+    }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try {
-                val mime = context.contentResolver.getType(uri) ?: "application/pdf"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
-                if (bytes.isNotEmpty() && bytes.size <= 6 * 1024 * 1024 && mime in listOf("application/pdf","image/jpeg","image/png")) {
-                    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    val doc = JSONObject().put("name", uri.lastPathSegment ?: "Документ").put("mimeType", mime).put("base64", encoded)
-                    ApiClient.call("POST", "/api/profile/documents", JSONObject().put("documents", JSONArray().put(doc)),
-                        onSuccess = {
-                            ApiClient.call("GET", "/api/my/documents", onSuccess = { documents = it.optJSONArray("documents").objects() }, onError = {})
-                        }, onError = {})
+                val originalMime = context.contentResolver.getType(uri) ?: "application/pdf"
+                val mime = when (originalMime.lowercase(Locale.ROOT)) {
+                    "image/jpg", "image/pjpeg" -> "image/jpeg"
+                    else -> originalMime.lowercase(Locale.ROOT)
                 }
-            } catch (_: Exception) { }
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+                if (bytes.isEmpty()) {
+                    uploadStatus = "Не удалось прочитать выбранный файл."
+                } else if (bytes.size > 6 * 1024 * 1024) {
+                    uploadStatus = "Размер файла превышает 6 МБ."
+                } else if (mime !in listOf("application/pdf","image/jpeg","image/png")) {
+                    uploadStatus = "Поддерживаются только PDF, JPG и PNG."
+                } else {
+                    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    val doc = JSONObject().put("name", uri.lastPathSegment?.substringAfterLast('/') ?: "Документ").put("mimeType", mime).put("base64", encoded)
+                    uploadStatus = "Загрузка документа…"
+                    ApiClient.call("POST", "/api/profile/documents", JSONObject().put("documents", JSONArray().put(doc)),
+                        onSuccess = { response ->
+                            uploadStatus = response.optString("message", "Документ прикреплён.")
+                            ApiClient.call("GET", "/api/my/documents", onSuccess = { documents = it.optJSONArray("documents").objects() }, onError = { uploadStatus = it })
+                        }, onError = { uploadStatus = it })
+                }
+            } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось прочитать файл." }
         }
     }
-
+    LaunchedEffect(user.optString("avatar_url")) {
+        if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") {
+            ApiClient.call("GET", "/api/profile/avatar/url", onSuccess = { response ->
+                val url = response.optString("url")
+                if (url.startsWith("https://")) Thread {
+                    try {
+                        val bitmap = URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+                        (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
+                    } catch (_: Exception) { }
+                }.start()
+            }, onError = {})
+        }
+    }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Профиль", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
             Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    if (avatarBitmap != null) {
+                        Image(bitmap = avatarBitmap!!.asImageBitmap(), contentDescription = "Фото профиля",
+                            modifier = Modifier.size(104.dp).align(Alignment.CenterHorizontally).background(Pale, RoundedCornerShape(52.dp)),
+                            contentScale = ContentScale.Crop)
+                    } else {
+                        Box(Modifier.size(104.dp).align(Alignment.CenterHorizontally).background(Pale, RoundedCornerShape(52.dp)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Person, contentDescription = "Фото профиля", tint = Blue, modifier = Modifier.size(56.dp))
+                        }
+                    }
+                    OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/jpeg", "image/png")) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Добавить / изменить фото профиля")
+                    }
                     Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
@@ -989,6 +1064,7 @@ private fun ProfileScreen(
         }
         item {
             Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold)
+            if (uploadStatus.isNotBlank()) Text(uploadStatus, color = if (uploadStatus.contains("не удалось", true) || uploadStatus.contains("ошиб", true) || uploadStatus.contains("превыш", true)) Red else Blue, fontSize = 12.sp)
             Text("Добавляйте подтверждающие документы в PDF, JPG или PNG (до 6 МБ каждый). Документы профиля доступны другим участникам приложения.", color = Color.Gray, fontSize = 11.sp)
             Button(onClick = { documentPicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) }, modifier = Modifier.fillMaxWidth()) {
                 Text("＋ Прикрепить документ")
@@ -998,7 +1074,7 @@ private fun ProfileScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(doc.optString("document_name"), color = Navy, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(doc.optString("document_name", "Документ").ifBlank { "Документ" }, color = Navy, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                             Text(doc.optString("mime_type"), color = Color.Gray, fontSize = 10.sp)
                         }
                         TextButton(onClick = {
