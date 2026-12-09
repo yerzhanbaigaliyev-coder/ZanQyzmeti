@@ -313,8 +313,8 @@ app.patch('/api/chamber/complaints/:id', requireAuth, requireRole('CHAMBER'), as
     return res.status(400).json({ error: 'RESOLUTION_REQUIRED', message: 'Для завершения проверки укажите обоснование.' });
   }
   const result = await pool.query(
-    `UPDATE complaints SET status = $3, resolution = NULLIF($4, ''),
-       reviewed_by = $5, reviewed_at = CASE WHEN $3 IN ('RESOLVED','REJECTED') THEN NOW() ELSE reviewed_at END,
+    `UPDATE complaints SET status = $3::varchar(20), resolution = NULLIF($4, ''),
+       reviewed_by = $5, reviewed_at = CASE WHEN $3::varchar(20) IN ('RESOLVED'::varchar, 'REJECTED'::varchar) THEN NOW() ELSE reviewed_at END,
        updated_at = NOW()
      WHERE id = $1 AND chamber_id = $2
      RETURNING id, status, resolution, reviewed_at`,
@@ -389,8 +389,8 @@ app.post('/api/admin/consultants/:id/verify', requireAuth, requireRole('ADMIN'),
   }
   const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 2000) : null;
   const result = await pool.query(
-    `UPDATE consultant_profiles SET verification_status = $2, verification_note = $3,
-       verified_at = CASE WHEN $2 = 'VERIFIED' THEN NOW() ELSE NULL END, updated_at = NOW()
+    `UPDATE consultant_profiles SET verification_status = $2::varchar(20), verification_note = $3,
+       verified_at = CASE WHEN $2::varchar(20) = 'VERIFIED'::varchar THEN NOW() ELSE NULL END, updated_at = NOW()
      WHERE user_id = $1 RETURNING user_id, verification_status, verification_note, verified_at`,
     [req.params.id, status, note]
   );
