@@ -796,6 +796,62 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
   });
 }));
 
+
+/* Shared complaint discussion for the client, respondent consultant and chamber. */
+async function complaintParticipants(complaintId, user) {
+  const found = await pool.query(
+    'SELECT id, client_id, respondent_consultant_id, chamber_id, status FROM complaints WHERE id=$1', [complaintId]
+  );
+  const c = found.rows[0];
+  if (!c) return { complaint: null, allowed: false };
+  const allowed = user.id === c.client_id || user.id === c.respondent_consultant_id ||
+    (user.role === 'CHAMBER' && user.chamber_id === c.chamber_id);
+  return { complaint: c, allowed };
+}
+
+app.get('/api/complaints/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const access = await complaintParticipants(req.params.id, req.user);
+  if (!access.complaint || !access.allowed)
+    return res.status(403).json({error:'COMPLAINT_CHAT_FORBIDDEN',message:'Нет доступа к переписке по этой жалобе.'});
+  if (access.complaint.status === 'NEW')
+    return res.status(409).json({error:'COMPLAINT_NOT_ACCEPTED',message:'Чат откроется после принятия жалобы палатой.'});
+  const result = await pool.query(
+    'SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,u.role AS sender_role FROM complaint_messages m JOIN users u ON u.id=m.sender_id WHERE m.complaint_id=$1 ORDER BY m.created_at ASC LIMIT 500',
+    [req.params.id]
+  );
+  res.json({messages:result.rows});
+}));
+
+app.post('/api/complaints/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+  if (!body || body.length > 5000)
+    return res.status(400).json({error:'INVALID_MESSAGE',message:'Сообщение должно содержать от 1 до 5000 символов.'});
+  const access = await complaintParticipants(req.params.id, req.user);
+  if (!access.complaint || !access.allowed)
+    return res.status(403).json({error:'COMPLAINT_CHAT_FORBIDDEN',message:'Нет доступа к переписке по этой жалобе.'});
+  if (access.complaint.status === 'NEW')
+    return res.status(409).json({error:'COMPLAINT_NOT_ACCEPTED',message:'Дождитесь принятия жалобы палатой.'});
+  const saved = await pool.query(
+    'INSERT INTO complaint_messages(complaint_id,sender_id,body) VALUES($1,$2,$3) RETURNING id,complaint_id,sender_id,body,created_at',
+    [req.params.id,req.user.id,body]
+  );
+  const c = access.complaint;
+  const recipients = new Set([c.client_id,c.respondent_consultant_id]);
+  const chamberUsers = await pool.query(
+    "SELECT id FROM users WHERE role='CHAMBER' AND chamber_id=$1 AND status='ACTIVE'", [c.chamber_id]
+  );
+  chamberUsers.rows.forEach(row => recipients.add(row.id));
+  recipients.delete(req.user.id);
+  for (const recipient of recipients) {
+    await pool.query(
+      "INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'COMPLAINT_CHAT_MESSAGE','Новое сообщение по жалобе',$2,'COMPLAINT',$3)",
+      [recipient,body.slice(0,180),req.params.id]
+    );
+  }
+  await audit(req.user.id,'COMPLAINT_CHAT_MESSAGE_SENT','COMPLAINT',req.params.id);
+  res.status(201).json({message:saved.rows[0]});
+}));
+
 app.post('/api/requests/:id/gratitude', requireAuth, requireRole('CLIENT'), asyncRoute(async (req,res) => {
   const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
   if (message.length < 5 || message.length > 2000) {
