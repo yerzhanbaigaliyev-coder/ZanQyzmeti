@@ -12,6 +12,7 @@ import {
   proposalSchema, complaintSchema, chamberSchema
 } from './validation.js';
 import { config } from './config.js';
+import { saveProfileDocument, createDocumentSignedUrl } from './documentStorage.js';
 
 const app = express();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -20,7 +21,7 @@ const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHea
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigins.includes('*') ? '*' : config.corsOrigins }));
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '12mb' }));
 
 app.get('/api/health', asyncRoute(async (_req, res) => {
   await pool.query('SELECT 1');
@@ -83,6 +84,16 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
     return { user, chamber: null };
   });
   const user = created.user;
+  if (user.role === 'CHAMBER' && data.chamberDocuments?.length) {
+    for (const doc of data.chamberDocuments) {
+      const saved = await saveProfileDocument({ ownerType: 'CHAMBER', ownerId: created.chamber.id, ...doc });
+      await pool.query(
+        `INSERT INTO profile_documents(owner_type, owner_id, uploaded_by, document_name, mime_type, storage_path, size_bytes)
+         VALUES('CHAMBER',$1,$2,$3,$4,$5,$6)`,
+        [created.chamber.id, user.id, saved.name, saved.mimeType, saved.storagePath, saved.sizeBytes]
+      );
+    }
+  }
   await audit(user.id, 'USER_SELF_REGISTERED', 'USER', user.id, { role: user.role });
   res.status(201).json({
     token: createToken(user),
@@ -155,6 +166,77 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRout
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
   res.json({ profile: result.rows[0], message: 'Профиль сохранён и отправлен на проверку.' });
+}));
+
+// Consultant profile documents: authenticated consultants manage their own files;
+ // public profile readers can view only documents marked PUBLIC.
+app.post('/api/consultants/me/documents', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const docs = Array.isArray(req.body?.documents) ? req.body.documents : [];
+  if (!docs.length || docs.length > 5) return res.status(400).json({ error:'DOCUMENT_COUNT', message:'Можно добавить от 1 до 5 документов за один раз.' });
+  const savedDocs = [];
+  for (const doc of docs) {
+    if (!doc || typeof doc.name !== 'string' || typeof doc.mimeType !== 'string' || typeof doc.base64 !== 'string') {
+      return res.status(400).json({ error:'INVALID_DOCUMENT', message:'Проверьте файл, название и формат.' });
+    }
+    const saved = await saveProfileDocument({ ownerType:'CONSULTANT', ownerId:req.user.id, ...doc });
+    const row = await pool.query(
+      `INSERT INTO profile_documents(owner_type, owner_id, uploaded_by, document_name, mime_type, storage_path, size_bytes)
+       VALUES('CONSULTANT',$1,$1,$2,$3,$4,$5)
+       RETURNING id, document_name, mime_type, size_bytes, visibility, created_at`,
+      [req.user.id, saved.name, saved.mimeType, saved.storagePath, saved.sizeBytes]
+    );
+    savedDocs.push(row.rows[0]);
+  }
+  await audit(req.user.id,'CONSULTANT_DOCUMENTS_UPLOADED','CONSULTANT',req.user.id,{count:savedDocs.length});
+  res.status(201).json({ documents:savedDocs, message:'Документы добавлены в профиль. Клиенты смогут их просматривать.' });
+}));
+
+app.post('/api/chamber/documents', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if (!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const docs = Array.isArray(req.body?.documents) ? req.body.documents : [];
+  if (!docs.length || docs.length > 5) return res.status(400).json({error:'DOCUMENT_COUNT',message:'Можно добавить от 1 до 5 документов.'});
+  const savedDocs=[];
+  for (const doc of docs) {
+    if (!doc || typeof doc.name !== 'string' || typeof doc.mimeType !== 'string' || typeof doc.base64 !== 'string') {
+      return res.status(400).json({error:'INVALID_DOCUMENT',message:'Проверьте файл, название и формат.'});
+    }
+    const saved=await saveProfileDocument({ownerType:'CHAMBER',ownerId:req.user.chamber_id,...doc});
+    const row=await pool.query(
+      `INSERT INTO profile_documents(owner_type,owner_id,uploaded_by,document_name,mime_type,storage_path,size_bytes)
+       VALUES('CHAMBER',$1,$2,$3,$4,$5,$6)
+       RETURNING id,document_name,mime_type,size_bytes,visibility,created_at`,
+      [req.user.chamber_id,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes]
+    );
+    savedDocs.push(row.rows[0]);
+  }
+  await audit(req.user.id,'CHAMBER_DOCUMENTS_UPLOADED','CHAMBER',req.user.chamber_id,{count:savedDocs.length});
+  res.status(201).json({documents:savedDocs,message:'Документы палаты добавлены.'});
+}));
+
+app.get('/api/profiles/:id/documents', asyncRoute(async (req,res) => {
+  const owner=await pool.query("SELECT id FROM users WHERE id=$1 AND role='CONSULTANT' AND status='ACTIVE'",[req.params.id]);
+  if(!owner.rows[0]) return res.status(404).json({error:'PROFILE_NOT_FOUND'});
+  const result=await pool.query(
+    `SELECT id,document_name,mime_type,size_bytes,created_at
+     FROM profile_documents WHERE owner_type='CONSULTANT' AND owner_id=$1 AND visibility='PUBLIC'
+     ORDER BY created_at DESC`,[req.params.id]);
+  res.json({documents:result.rows});
+}));
+
+app.get('/api/chambers/:id/documents', asyncRoute(async (req,res) => {
+  const result=await pool.query(
+    `SELECT d.id,d.document_name,d.mime_type,d.size_bytes,d.created_at
+     FROM profile_documents d JOIN chambers c ON c.id=d.owner_id
+     WHERE d.owner_type='CHAMBER' AND d.owner_id=$1 AND d.visibility='PUBLIC' AND c.status <> 'INACTIVE'
+     ORDER BY d.created_at DESC`,[req.params.id]);
+  res.json({documents:result.rows});
+}));
+
+app.get('/api/profile-documents/:id/open', requireAuth, asyncRoute(async (req,res) => {
+  const result=await pool.query('SELECT storage_path FROM profile_documents WHERE id=$1 AND visibility=\'PUBLIC\'',[req.params.id]);
+  if(!result.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND'});
+  const signed=await createDocumentSignedUrl(result.rows[0].storage_path,300);
+  res.redirect(302,signed);
 }));
 
 app.get('/api/chambers', asyncRoute(async (_req, res) => {
