@@ -1197,11 +1197,11 @@ private fun ProfileScreen(
         ApiClient.call("GET", "/api/my/documents", onSuccess = {
             documents = it.optJSONArray("documents").objects()
         }, onError = {})
-        if (role == "CONSULTANT") {
+        if (role == "CLIENT" || role == "CONSULTANT") {
             ApiClient.call("GET", "/api/profiles/${user.optString("id")}/reputation", onSuccess = {
-                receivedGratitudes = it.optJSONArray("gratitudes").objects()
                 ownRating = it.optJSONObject("rating")
                 ownReviews = it.optJSONArray("reviews").objects()
+                if (role == "CONSULTANT") receivedGratitudes = it.optJSONArray("gratitudes").objects()
             }, onError = {})
         }
     }
@@ -1340,7 +1340,7 @@ private fun ProfileScreen(
                 Text("После изменения профиля статус проверки сбрасывается до повторного подтверждения.", color = Color.Gray, fontSize = 11.sp)
             }
         }
-        if (role == "CONSULTANT") {
+        if (role == "CLIENT" || role == "CONSULTANT") {
             item {
                 Text("Мой рейтинг", color = Navy, fontWeight = FontWeight.Bold)
                 val average = ownRating?.optDouble("average", 0.0) ?: 0.0
