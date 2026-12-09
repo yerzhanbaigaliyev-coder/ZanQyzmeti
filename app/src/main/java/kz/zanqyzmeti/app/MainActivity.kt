@@ -247,6 +247,8 @@ fun ZanQyzmetiApp() {
     var availableSlots by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedConsultantForSlots by remember { mutableStateOf("") }
     var assistantResult by remember { mutableStateOf<JSONObject?>(null) }
+    var timelineRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var timelineEvents by remember { mutableStateOf(emptyList<JSONObject>()) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -506,6 +508,10 @@ fun ZanQyzmetiApp() {
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                             onExtend = { extensionRequest = it },
                             onRespondExtension = { id, decision -> ApiClient.call("PATCH", "/api/agreement-extensions/$id/respond", JSONObject().put("decision", decision), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onTimeline = { request ->
+                                timelineRequest = request
+                                ApiClient.call("GET","/api/requests/${request.optString("id")}/timeline",onSuccess={timelineEvents=it.optJSONArray("events").objects()},onError=::notifyError)
+                            },
                             onComplete = { request -> ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/completion", JSONObject().put("completionNote", "Юрист отметил выполнение заказа. Просьба проверить результат и подтвердить завершение."), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             busy = busy
@@ -594,6 +600,15 @@ fun ZanQyzmetiApp() {
                 }
             }
 
+            timelineRequest?.let { item ->
+                CaseTimelineDialog(
+                    request=item, events=timelineEvents,
+                    onRefresh={ApiClient.call("GET","/api/requests/${item.optString("id")}/timeline",onSuccess={timelineEvents=it.optJSONArray("events").objects()},onError=::notifyError)},
+                    onAdd={title,details -> ApiClient.call("POST","/api/requests/${item.optString("id")}/timeline",JSONObject().put("title",title).put("details",details),
+                        onSuccess={timelineEvents=timelineEvents+it.optJSONObject("event");statusText="Событие добавлено."},onError=::notifyError)},
+                    onDismiss={timelineRequest=null}
+                )
+            }
             if (createRequest) {
                 CreateRequestDialog(
                     onDismiss = { createRequest = false },
@@ -1012,6 +1027,7 @@ private fun RequestsScreen(
     onConfirmCompletion: (JSONObject) -> Unit,
     onExtend: (JSONObject) -> Unit,
     onRespondExtension: (String,String) -> Unit,
+    onTimeline: (JSONObject) -> Unit,
     busy: Boolean
 ) {
     val role = user.optString("role")
@@ -1065,12 +1081,43 @@ private fun RequestsScreen(
                         onComplete = { onComplete(item) },
                         onConfirmCompletion = { onConfirmCompletion(item) },
                         onExtend = { onExtend(item) },
-                        onRespondExtension = onRespondExtension
+                        onRespondExtension = onRespondExtension,
+                        onTimeline = { onTimeline(item) }
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CaseTimelineDialog(request: JSONObject, events: List<JSONObject>, onRefresh: () -> Unit, onAdd: (String,String) -> Unit, onDismiss: () -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var details by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest=onDismiss,title={Text("Электронный паспорт дела")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(request.optString("title"),fontWeight=FontWeight.Bold,color=Navy)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("История событий",modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                TextButton(onClick=onRefresh){Text("Обновить")}
+            }
+            LazyColumn(Modifier.heightIn(max=260.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                items(events,key={it.optString("id")}) { event ->
+                    Card(colors=CardDefaults.cardColors(containerColor=Pale)) {
+                        Column(Modifier.fillMaxWidth().padding(9.dp)) {
+                            Text(event.optString("title"),fontWeight=FontWeight.Bold,color=Navy)
+                            if(event.optString("details").isNotBlank()) Text(event.optString("details"),fontSize=12.sp)
+                            Text("${event.optString("actor_name")} · ${formatTimestamp(event.optString("created_at"))}",fontSize=10.sp,color=Color.Gray)
+                        }
+                    }
+                }
+            }
+            Text("Добавить событие",fontWeight=FontWeight.Bold,color=Navy)
+            OutlinedTextField(value=title,onValueChange={title=it},label={Text("Название")},modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(value=details,onValueChange={details=it},label={Text("Комментарий")},modifier=Modifier.fillMaxWidth(),minLines=2)
+        }
+    },confirmButton={Button(onClick={onAdd(title.trim(),details.trim());title="";details=""},enabled=title.trim().length>=3){Text("Добавить")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("Закрыть")}})
 }
 
 @Composable
@@ -1089,7 +1136,8 @@ private fun RequestCard(
     onComplete: () -> Unit,
     onConfirmCompletion: () -> Unit,
     onExtend: () -> Unit,
-    onRespondExtension: (String,String) -> Unit
+    onRespondExtension: (String,String) -> Unit,
+    onTimeline: () -> Unit
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -1101,6 +1149,9 @@ private fun RequestCard(
             Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
             Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
+            if (item.optString("status") in listOf("ASSIGNED","CLOSED")) {
+                OutlinedButton(onClick=onTimeline,modifier=Modifier.fillMaxWidth()) { Text("Открыть электронный паспорт дела") }
+            }
             val deadline = item.optString("agreement_deadline_at")
             if (deadline.isNotBlank() && deadline != "null" && item.optString("agreement_status") == "ACTIVE") {
                 Text(deadlineRemaining(deadline), color = if (deadlineRemaining(deadline) == "Срок истёк") Red else Blue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
