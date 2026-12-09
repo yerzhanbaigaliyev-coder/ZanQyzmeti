@@ -1044,7 +1044,7 @@ private fun ChambersScreen(
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text(membership.optString("chamber_name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(membership.optString("region"), color = Color.Gray, fontSize = 12.sp)
-                            Text("Статус членства: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
+                            Text("Статус членства: ${statusLabel(membership.optString("status"))}", color = Blue, fontSize = 12.sp)
                             if (membership.optString("status") == "INVITED") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = { onAcceptInvitation(membership.optString("id"), true) }) { Text("Принять приглашение") }
