@@ -146,6 +146,13 @@ private fun statusLabel(value: String): String = when (value.uppercase(Locale.RO
     else -> value.takeIf { it.isNotBlank() } ?: "—"
 }
 
+private fun formatTimestamp(value: String): String {
+    return try {
+        java.time.OffsetDateTime.parse(value)
+            .atZoneSameInstant(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+    } catch (_: Exception) { value }
+}
 private fun deadlineRemaining(value: String): String {
     return try {
         val deadline = java.time.Instant.parse(value)
@@ -1363,7 +1370,7 @@ private fun ChambersScreen(
                             Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(9.dp)).padding(9.dp)) {
                                 Text(if (own) "Вы" else message.optString("sender_name"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 Text(message.optString("body"), fontSize = 13.sp)
-                                Text(message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
+                                Text(formatTimestamp(message.optString("created_at")), color = Color.Gray, fontSize = 9.sp)
                             }
                         }
                     }
@@ -2104,7 +2111,7 @@ private fun ComplaintsScreen(role: String, complaints: List<JSONObject>, onRefre
     if (item.optString("consultant_name").isNotBlank()) Text("Юрист: " + item.optString("consultant_name"), fontSize = 11.sp, color = Color.Gray)
     if (item.optString("chamber_name").isNotBlank()) Text("Палата: " + item.optString("chamber_name"), fontSize = 11.sp, color = Color.Gray)
     Text(item.optString("description"), fontSize = 13.sp)
-    Text("Дата: " + item.optString("created_at"), color = Color.Gray, fontSize = 10.sp)
+    Text("Дата: " + formatTimestamp(item.optString("created_at")), color = Color.Gray, fontSize = 10.sp)
     Text("Статус: " + statusLabel(item.optString("status")), color = Blue, fontSize = 12.sp)
     if (item.optString("resolution").isNotBlank()) Text("Решение: " + item.optString("resolution"), fontSize = 12.sp)
     if (role == "CHAMBER" && item.optString("status") == "NEW") Button(onClick = { onAccept(item) }, modifier = Modifier.fillMaxWidth()) { Text("Принять в рассмотрение") }
@@ -2206,7 +2213,7 @@ private fun ChatDialog(
                         Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
                             Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
-                            Text("Отправлено: " + message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
+                            Text("Отправлено: " + formatTimestamp(message.optString("created_at")), color = Color.Gray, fontSize = 9.sp)
                             if (message.optString("attachment_url").startsWith("https://")) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
