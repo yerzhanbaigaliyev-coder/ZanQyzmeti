@@ -12,7 +12,7 @@ import {
   proposalSchema, complaintSchema, chamberSchema
 } from './validation.js';
 import { config } from './config.js';
-import { saveProfileDocument, createDocumentSignedUrl } from './documentStorage.js';
+import { saveProfileDocument, createDocumentSignedUrl, deleteStoredDocument } from './documentStorage.js';
 
 const app = express();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -290,6 +290,25 @@ app.get('/api/chambers/:id/documents', asyncRoute(async (req,res) => {
   res.json({documents:result.rows});
 }));
 
+app.delete('/api/profile-documents/:id', requireAuth, asyncRoute(async (req,res) => {
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
+  const found=await pool.query('SELECT id,storage_path FROM profile_documents WHERE id=$1 AND owner_type=$2 AND owner_id=$3',[req.params.id,ownerType,ownerId]);
+  if(!found.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND',message:'Документ не найден в вашем профиле.'});
+  await deleteStoredDocument(found.rows[0].storage_path);
+  await pool.query('DELETE FROM profile_documents WHERE id=$1',[req.params.id]);
+  await audit(req.user.id,'PROFILE_DOCUMENT_DELETED','PROFILE_DOCUMENT',req.params.id);
+  res.json({message:'Документ удалён.'});
+}));
+
+app.delete('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
+  const found=await pool.query('SELECT avatar_url FROM users WHERE id=$1',[req.user.id]);
+  const storagePath=found.rows[0]?.avatar_url;
+  if(storagePath) await deleteStoredDocument(storagePath);
+  await pool.query('UPDATE users SET avatar_url=NULL,updated_at=NOW() WHERE id=$1',[req.user.id]);
+  res.json({message:'Фотография профиля удалена.'});
+}));
+
 app.get('/api/profile-documents/:id/url', requireAuth, asyncRoute(async (req,res) => {
   const result=await pool.query("SELECT storage_path FROM profile_documents WHERE id=$1 AND visibility='PUBLIC'",[req.params.id]);
   if(!result.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND'});
@@ -540,11 +559,13 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
   if (req.user.role === 'CLIENT') {
     const result = await pool.query(
       `SELECT r.*, (SELECT COUNT(*) FROM proposals p WHERE p.request_id = r.id) AS proposals_count,
-         sa.id AS agreement_id, sa.status AS agreement_status,
+         sa.id AS agreement_id, sa.status AS agreement_status, sa.deadline_at AS agreement_deadline_at,
+         ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
          sc.id AS completion_id, sc.status AS completion_status
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id=r.id
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
        WHERE r.client_id = $1 ORDER BY r.created_at DESC`,
       [req.user.id]
     );
@@ -555,11 +576,13 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
       `SELECT r.id, r.client_id, r.assigned_consultant_id, r.title, r.description, r.category, r.budget_min, r.budget_max,
               r.region, r.service_format, r.status, r.created_at,
               EXISTS(SELECT 1 FROM proposals p WHERE p.request_id = r.id AND p.consultant_id = $1) AS my_proposal,
-              sa.id AS agreement_id, sa.status AS agreement_status,
+              sa.id AS agreement_id, sa.status AS agreement_status, sa.deadline_at AS agreement_deadline_at,
+              ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
               sc.id AS completion_id, sc.status AS completion_status
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id=r.id
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
        WHERE r.status = 'OPEN' OR (r.status IN ('ASSIGNED','CLOSED') AND r.assigned_consultant_id = $1)
        ORDER BY r.created_at DESC LIMIT 100`,
       [req.user.id]
@@ -649,35 +672,64 @@ app.post('/api/proposals/:id/accept', requireAuth, requireRole('CLIENT'), asyncR
 
 /* Private chat for an assigned legal-service request. */
 app.get('/api/requests/:id/messages', requireAuth, asyncRoute(async (req,res) => {
-  const rel=await pool.query(
-    `SELECT id,client_id,assigned_consultant_id,status FROM service_requests WHERE id=$1`,[req.params.id]);
+  const rel=await pool.query('SELECT id,client_id,assigned_consultant_id FROM service_requests WHERE id=$1',[req.params.id]);
   const r=rel.rows[0];
   if(!r || ![r.client_id,r.assigned_consultant_id].includes(req.user.id) || !r.assigned_consultant_id)
     return res.status(403).json({error:'CHAT_FORBIDDEN',message:'Чат доступен только клиенту и выбранному консультанту.'});
   const result=await pool.query(
-    `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name
+    `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,
+            a.id AS attachment_id,a.file_name AS attachment_name,a.mime_type AS attachment_mime
      FROM service_messages m JOIN users u ON u.id=m.sender_id
+     LEFT JOIN service_message_attachments a ON a.message_id=m.id
      WHERE m.request_id=$1 ORDER BY m.created_at ASC LIMIT 500`,[req.params.id]);
-  res.json({messages:result.rows});
+  const messages=[];
+  for(const row of result.rows) {
+    const item={...row};
+    if(row.attachment_id) {
+      const file=await pool.query('SELECT storage_path FROM service_message_attachments WHERE id=$1',[row.attachment_id]);
+      if(file.rows[0]) item.attachment_url=await createDocumentSignedUrl(file.rows[0].storage_path,300);
+    }
+    messages.push(item);
+  }
+  res.json({messages});
 }));
 
 app.post('/api/requests/:id/messages', requireAuth, asyncRoute(async (req,res) => {
   const body=typeof req.body?.body==='string'?req.body.body.trim():'';
   if(!body || body.length>5000) return res.status(400).json({error:'INVALID_MESSAGE',message:'Сообщение должно содержать от 1 до 5000 символов.'});
-  const rel=await pool.query(
-    `SELECT id,client_id,assigned_consultant_id FROM service_requests WHERE id=$1`,[req.params.id]);
+  const rel=await pool.query('SELECT id,client_id,assigned_consultant_id FROM service_requests WHERE id=$1',[req.params.id]);
   const r=rel.rows[0];
   if(!r || !r.assigned_consultant_id || ![r.client_id,r.assigned_consultant_id].includes(req.user.id))
     return res.status(403).json({error:'CHAT_FORBIDDEN',message:'Чат доступен только участникам принятой заявки.'});
   const result=await pool.query(
-    `INSERT INTO service_messages(request_id,sender_id,body) VALUES($1,$2,$3)
-     RETURNING id,request_id,sender_id,body,created_at`,[req.params.id,req.user.id,body]);
+    'INSERT INTO service_messages(request_id,sender_id,body) VALUES($1,$2,$3) RETURNING id,request_id,sender_id,body,created_at',
+    [req.params.id,req.user.id,body]);
   const recipient=req.user.id===r.client_id?r.assigned_consultant_id:r.client_id;
-  await pool.query(
-    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
-     VALUES($1,'NEW_CHAT_MESSAGE','Новое сообщение по заявке',$2,'SERVICE_REQUEST',$3)`,
+  await pool.query("INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'NEW_CHAT_MESSAGE','Новое сообщение по заявке',$2,'SERVICE_REQUEST',$3)",
     [recipient,body.slice(0,180),req.params.id]);
   res.status(201).json({message:result.rows[0]});
+}));
+
+app.post('/api/requests/:id/messages/attachment', requireAuth, asyncRoute(async (req,res) => {
+  const rel=await pool.query('SELECT id,client_id,assigned_consultant_id FROM service_requests WHERE id=$1',[req.params.id]);
+  const r=rel.rows[0];
+  if(!r || !r.assigned_consultant_id || ![r.client_id,r.assigned_consultant_id].includes(req.user.id))
+    return res.status(403).json({error:'CHAT_FORBIDDEN',message:'Файлы могут отправлять только участники принятой заявки.'});
+  const name=String(req.body?.name||'Файл').trim().slice(0,180);
+  const mimeType=req.body?.mimeType;
+  const base64=req.body?.base64;
+  if(!name || typeof base64!=='string' || !['application/pdf','image/jpeg','image/png'].includes(mimeType))
+    return res.status(400).json({error:'INVALID_ATTACHMENT',message:'Поддерживаются PDF, JPG и PNG.'});
+  const saved=await saveProfileDocument({ownerType:'CHAT',ownerId:req.params.id,name,mimeType,base64});
+  const msg=await pool.query('INSERT INTO service_messages(request_id,sender_id,body) VALUES($1,$2,$3) RETURNING *',
+    [req.params.id,req.user.id,'📎 '+name]);
+  const att=await pool.query(`INSERT INTO service_message_attachments(message_id,request_id,uploaded_by,file_name,mime_type,storage_path,size_bytes)
+    VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,file_name,mime_type`,
+    [msg.rows[0].id,req.params.id,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes]);
+  const recipient=req.user.id===r.client_id?r.assigned_consultant_id:r.client_id;
+  await pool.query("INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'NEW_CHAT_MESSAGE','Файл в чате',$2,'SERVICE_REQUEST',$3)",
+    [recipient,name,req.params.id]);
+  res.status(201).json({message:{...msg.rows[0],attachment_id:att.rows[0].id,attachment_name:att.rows[0].file_name,attachment_mime:att.rows[0].mime_type,attachment_url:await createDocumentSignedUrl(saved.storagePath,300)}});
 }));
 
 app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
@@ -1063,6 +1115,48 @@ app.patch('/api/agreements/:id/accept', requireAuth, asyncRoute(async (req, res)
   if (result.conflict) return res.status(409).json({ error: 'AGREEMENT_NOT_PENDING' });
   await audit(req.user.id, 'SERVICE_AGREEMENT_ACCEPTED', 'SERVICE_AGREEMENT', req.params.id);
   res.json({ agreement: result, message: result.status === 'ACTIVE' ? 'Договор согласован обеими сторонами. Работы можно начинать.' : 'Ваше согласие сохранено. Ожидается вторая сторона.' });
+}));
+
+app.post('/api/agreements/:id/extensions', requireAuth, asyncRoute(async (req,res) => {
+  const proposedDeadline=new Date(req.body?.proposedDeadline);
+  const reason=typeof req.body?.reason==='string'?req.body.reason.trim():'';
+  if(!Number.isFinite(proposedDeadline.getTime()) || proposedDeadline<=new Date() || reason.length<10 || reason.length>2000)
+    return res.status(400).json({error:'INVALID_EXTENSION',message:'Укажите будущую дату и время и причину продления не короче 10 символов.'});
+  const found=await pool.query("SELECT id,client_id,consultant_id,deadline_at,status FROM service_agreements WHERE id=$1",[req.params.id]);
+  const a=found.rows[0];
+  if(!a || ![a.client_id,a.consultant_id].includes(req.user.id)) return res.status(404).json({error:'NOT_FOUND'});
+  if(a.status!=='ACTIVE') return res.status(409).json({error:'AGREEMENT_NOT_ACTIVE',message:'Продлить можно только действующий договор.'});
+  if(proposedDeadline<=new Date(a.deadline_at)) return res.status(400).json({error:'DEADLINE_NOT_EXTENDED',message:'Новая дата должна быть позже действующего срока.'});
+  const pending=await pool.query("SELECT id FROM service_agreement_extensions WHERE agreement_id=$1 AND status='PENDING'",[a.id]);
+  if(pending.rows.length) return res.status(409).json({error:'EXTENSION_PENDING',message:'Сначала дождитесь ответа по предыдущему запросу.'});
+  const result=await pool.query(`INSERT INTO service_agreement_extensions(agreement_id,requested_by,proposed_deadline,reason)
+    VALUES($1,$2,$3,$4) RETURNING *`,[a.id,req.user.id,proposedDeadline.toISOString(),reason]);
+  const recipient=req.user.id===a.client_id?a.consultant_id:a.client_id;
+  await pool.query("INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) VALUES($1,'DEADLINE_EXTENSION','Запрос на продление срока',$2,'SERVICE_AGREEMENT',$3)",
+    [recipient,reason.slice(0,180),a.id]);
+  res.status(201).json({extension:result.rows[0],message:'Запрос на продление отправлен второй стороне. Срок изменится только после её согласия.'});
+}));
+
+app.patch('/api/agreement-extensions/:id/respond', requireAuth, asyncRoute(async (req,res) => {
+  const decision=req.body?.decision;
+  if(!['ACCEPT','REJECT'].includes(decision)) return res.status(400).json({error:'INVALID_DECISION'});
+  const result=await inTransaction(async(client)=>{
+    const found=await client.query(`SELECT e.*,a.client_id,a.consultant_id,a.request_id FROM service_agreement_extensions e
+      JOIN service_agreements a ON a.id=e.agreement_id WHERE e.id=$1 FOR UPDATE OF e,a`,[req.params.id]);
+    const e=found.rows[0];
+    if(!e || ![e.client_id,e.consultant_id].includes(req.user.id) || e.requested_by===req.user.id) return null;
+    if(e.status!=='PENDING') return {conflict:true};
+    const updated=await client.query("UPDATE service_agreement_extensions SET status=$2,responded_by=$3,responded_at=NOW() WHERE id=$1 RETURNING *",
+      [e.id,decision==='ACCEPT'?'ACCEPTED':'REJECTED',req.user.id]);
+    if(decision==='ACCEPT') {
+      await client.query('UPDATE service_agreements SET deadline_at=$2,updated_at=NOW() WHERE id=$1',[e.agreement_id,e.proposed_deadline]);
+      await client.query('UPDATE service_requests SET deadline_at=$2 WHERE id=$1',[e.request_id,e.proposed_deadline]);
+    }
+    return updated.rows[0];
+  });
+  if(!result) return res.status(404).json({error:'NOT_FOUND_OR_FORBIDDEN'});
+  if(result.conflict) return res.status(409).json({error:'EXTENSION_ALREADY_ANSWERED'});
+  res.json({extension:result,message:decision==='ACCEPT'?'Продление согласовано. Новый срок вступил в силу.':'Запрос на продление отклонён.'});
 }));
 
 app.post('/api/agreements/:id/completion', requireAuth, asyncRoute(async (req, res) => {
