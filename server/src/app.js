@@ -69,7 +69,7 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
     if (user.role === 'CHAMBER') {
       const chamber = await client.query(
         `INSERT INTO chambers(name, region, phone, email, registry_number, status, created_by)
-         VALUES($1,$2,$3,$4,$5,'PENDING',$6)
+         VALUES($1,$2,$3,$4,$5,'ACTIVE',$6)
          RETURNING id, name, region, status, registry_verified`,
         [data.chamberName, data.chamberRegion, data.chamberPhone || data.phone,
           data.chamberEmail ?? null, data.registryNumber ?? null, user.id]
@@ -103,7 +103,7 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
       ? 'Аккаунт клиента создан. Теперь вы можете размещать заявки.'
       : user.role === 'CONSULTANT'
         ? 'Аккаунт консультанта создан самостоятельно. Выберите палату в разделе «Палаты» или подайте заявку на вступление.'
-        : 'Аккаунт палаты создан самостоятельно. Организация зарегистрирована со статусом «ожидает проверки сведений реестра».'
+        : 'Аккаунт палаты создан. Подтверждение государственного реестра для работы в приложении не требуется.'
   });
 }));
 
@@ -140,7 +140,7 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
      FROM consultant_profiles cp
      JOIN users u ON u.id = cp.user_id
      LEFT JOIN chambers c ON c.id = cp.chamber_id
-     WHERE u.status = 'ACTIVE' AND (cp.verification_status = 'VERIFIED' OR cp.membership_status = 'ACTIVE')
+     WHERE u.status = 'ACTIVE'
      ORDER BY u.full_name`
   );
   res.json({ consultants: result.rows });
@@ -166,6 +166,42 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRout
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
   res.json({ profile: result.rows[0], message: 'Профиль сохранён и отправлен на проверку.' });
+}));
+
+
+app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
+  const ownerType = req.user.role === 'CHAMBER' ? 'CHAMBER' : req.user.role;
+  if (!['CLIENT','CONSULTANT','CHAMBER'].includes(ownerType)) return res.status(403).json({error:'PROFILE_DOCUMENTS_NOT_ALLOWED'});
+  const ownerId = ownerType === 'CHAMBER' ? req.user.chamber_id : req.user.id;
+  if (!ownerId) return res.status(400).json({error:'PROFILE_NOT_READY'});
+  const docs = Array.isArray(req.body?.documents) ? req.body.documents : [];
+  if (!docs.length || docs.length > 5) return res.status(400).json({error:'DOCUMENT_COUNT',message:'Можно добавить от 1 до 5 документов за один раз.'});
+  const savedDocs=[];
+  for (const doc of docs) {
+    if (!doc || typeof doc.name !== 'string' || typeof doc.mimeType !== 'string' || typeof doc.base64 !== 'string') return res.status(400).json({error:'INVALID_DOCUMENT'});
+    const saved=await saveProfileDocument({ownerType,ownerId,...doc});
+    const row=await pool.query(
+      `INSERT INTO profile_documents(owner_type,owner_id,uploaded_by,document_name,mime_type,storage_path,size_bytes)
+       VALUES($1,$2,$3,$4,$5,$6,$7)
+       RETURNING id,document_name,mime_type,size_bytes,visibility,created_at`,
+      [ownerType,ownerId,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes]
+    );
+    savedDocs.push(row.rows[0]);
+  }
+  await audit(req.user.id,'PROFILE_DOCUMENTS_UPLOADED','PROFILE',ownerId,{count:savedDocs.length,ownerType});
+  res.status(201).json({documents:savedDocs,message:'Документы добавлены в профиль.'});
+}));
+
+app.get('/api/my/documents', requireAuth, asyncRoute(async (req,res) => {
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
+  if (!ownerId) return res.json({documents:[]});
+  const result=await pool.query(
+    `SELECT id,document_name,mime_type,size_bytes,visibility,created_at
+     FROM profile_documents WHERE owner_type=$1 AND owner_id=$2 ORDER BY created_at DESC`,
+    [ownerType,ownerId]
+  );
+  res.json({documents:result.rows});
 }));
 
 // Consultant profile documents: authenticated consultants manage their own files;
@@ -214,12 +250,12 @@ app.post('/api/chamber/documents', requireAuth, requireRole('CHAMBER'), asyncRou
 }));
 
 app.get('/api/profiles/:id/documents', asyncRoute(async (req,res) => {
-  const owner=await pool.query("SELECT id FROM users WHERE id=$1 AND role='CONSULTANT' AND status='ACTIVE'",[req.params.id]);
+  const owner=await pool.query("SELECT id, role FROM users WHERE id=$1 AND role IN ('CLIENT','CONSULTANT') AND status='ACTIVE'",[req.params.id]);
   if(!owner.rows[0]) return res.status(404).json({error:'PROFILE_NOT_FOUND'});
   const result=await pool.query(
     `SELECT id,document_name,mime_type,size_bytes,created_at
-     FROM profile_documents WHERE owner_type='CONSULTANT' AND owner_id=$1 AND visibility='PUBLIC'
-     ORDER BY created_at DESC`,[req.params.id]);
+     FROM profile_documents WHERE owner_type=$2 AND owner_id=$1 AND visibility='PUBLIC'
+     ORDER BY created_at DESC`,[req.params.id,owner.rows[0].role]);
   res.json({documents:result.rows});
 }));
 
@@ -481,18 +517,12 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
     return res.json({ requests: result.rows });
   }
   if (req.user.role === 'CONSULTANT') {
-    const profile = await pool.query(
-      'SELECT verification_status, membership_status FROM consultant_profiles WHERE user_id = $1', [req.user.id]
-    );
-    if (profile.rows[0]?.verification_status !== 'VERIFIED' && profile.rows[0]?.membership_status !== 'ACTIVE') {
-      return res.json({ requests: [], notice: 'Подайте заявку в палату и дождитесь подтверждения членства либо пройдите проверку профессионального статуса.' });
-    }
     const result = await pool.query(
       `SELECT r.id, r.title, r.description, r.category, r.budget_min, r.budget_max,
               r.region, r.service_format, r.status, r.created_at,
               EXISTS(SELECT 1 FROM proposals p WHERE p.request_id = r.id AND p.consultant_id = $1) AS my_proposal
        FROM service_requests r
-       WHERE r.status = 'OPEN'
+       WHERE r.status = 'OPEN' OR (r.status = 'ASSIGNED' AND r.assigned_consultant_id = $1)
        ORDER BY r.created_at DESC LIMIT 100`,
       [req.user.id]
     );
@@ -512,7 +542,7 @@ app.get('/api/requests/:id', requireAuth, asyncRoute(async (req, res) => {
   res.json({ request: item });
 }));
 
-app.post('/api/requests/:id/proposals', requireAuth, requireVerifiedConsultant, asyncRoute(async (req, res) => {
+app.post('/api/requests/:id/proposals', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
   const data = proposalSchema.parse(req.body);
   const request = await pool.query('SELECT id, status FROM service_requests WHERE id = $1', [req.params.id]);
   if (!request.rows[0]) return res.status(404).json({ error: 'NOT_FOUND', message: 'Заявка не найдена.' });
@@ -578,6 +608,40 @@ app.post('/api/proposals/:id/accept', requireAuth, requireRole('CLIENT'), asyncR
   res.json({ result: accepted, message: 'Отклик принят. Заявка закреплена за консультантом.' });
 }));
 
+
+/* Private chat for an assigned legal-service request. */
+app.get('/api/requests/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const rel=await pool.query(
+    `SELECT id,client_id,assigned_consultant_id,status FROM service_requests WHERE id=$1`,[req.params.id]);
+  const r=rel.rows[0];
+  if(!r || ![r.client_id,r.assigned_consultant_id].includes(req.user.id) || !r.assigned_consultant_id)
+    return res.status(403).json({error:'CHAT_FORBIDDEN',message:'Чат доступен только клиенту и выбранному консультанту.'});
+  const result=await pool.query(
+    `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name
+     FROM service_messages m JOIN users u ON u.id=m.sender_id
+     WHERE m.request_id=$1 ORDER BY m.created_at ASC LIMIT 500`,[req.params.id]);
+  res.json({messages:result.rows});
+}));
+
+app.post('/api/requests/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const body=typeof req.body?.body==='string'?req.body.body.trim():'';
+  if(!body || body.length>5000) return res.status(400).json({error:'INVALID_MESSAGE',message:'Сообщение должно содержать от 1 до 5000 символов.'});
+  const rel=await pool.query(
+    `SELECT id,client_id,assigned_consultant_id FROM service_requests WHERE id=$1`,[req.params.id]);
+  const r=rel.rows[0];
+  if(!r || !r.assigned_consultant_id || ![r.client_id,r.assigned_consultant_id].includes(req.user.id))
+    return res.status(403).json({error:'CHAT_FORBIDDEN',message:'Чат доступен только участникам принятой заявки.'});
+  const result=await pool.query(
+    `INSERT INTO service_messages(request_id,sender_id,body) VALUES($1,$2,$3)
+     RETURNING id,request_id,sender_id,body,created_at`,[req.params.id,req.user.id,body]);
+  const recipient=req.user.id===r.client_id?r.assigned_consultant_id:r.client_id;
+  await pool.query(
+    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+     VALUES($1,'NEW_CHAT_MESSAGE','Новое сообщение по заявке',$2,'SERVICE_REQUEST',$3)`,
+    [recipient,body.slice(0,180),req.params.id]);
+  res.status(201).json({message:result.rows[0]});
+}));
+
 app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
   const data = complaintSchema.parse(req.body);
   if (!data.requestId) {
@@ -594,8 +658,8 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
   if (!target || target.assigned_consultant_id !== data.respondentConsultantId) {
     return res.status(400).json({ error: 'REQUEST_MISMATCH', message: 'Заявка не связана с этим клиентом и консультантом.' });
   }
-  if ((target.verification_status !== 'VERIFIED' && target.membership_status !== 'ACTIVE') || !target.chamber_id) {
-    return res.status(409).json({ error: 'NO_CHAMBER', message: 'Для консультанта не подтверждена палата.' });
+  if (!target.chamber_id) {
+    return res.status(409).json({ error: 'NO_CHAMBER', message: 'У консультанта пока не указана палата.' });
   }
   const result = await pool.query(
     `INSERT INTO complaints(client_id, respondent_consultant_id, chamber_id, request_id, subject, description, response_due_at)
@@ -1076,10 +1140,10 @@ app.put('/api/admin/consultants/:id/chamber', requireAuth, requireRole('ADMIN'),
   const chamberId = req.body?.chamberId;
   if (typeof chamberId !== 'string') return res.status(400).json({ error: 'CHAMBER_REQUIRED' });
   const chamber = await pool.query(
-    "SELECT id FROM chambers WHERE id = $1 AND status = 'ACTIVE' AND registry_verified = TRUE",
+    "SELECT id FROM chambers WHERE id = $1 AND status <> 'INACTIVE'",
     [chamberId]
   );
-  if (!chamber.rows[0]) return res.status(400).json({ error: 'CHAMBER_NOT_VERIFIED', message: 'Сначала подтвердите сведения о палате.' });
+  if (!chamber.rows[0]) return res.status(400).json({ error: 'CHAMBER_NOT_FOUND', message: 'Палата не найдена или неактивна.' });
   const result = await pool.query(
     `UPDATE consultant_profiles SET chamber_id = $2, verification_status = 'PENDING',
        verified_at = NULL, updated_at = NOW()
@@ -1104,7 +1168,7 @@ app.post('/api/admin/chamber-users', requireAuth, requireRole('ADMIN'), asyncRou
     "SELECT id FROM chambers WHERE id = $1 AND status = 'ACTIVE' AND registry_verified = TRUE",
     [chamberId]
   );
-  if (!chamber.rows[0]) return res.status(400).json({ error: 'CHAMBER_NOT_VERIFIED' });
+  if (!chamber.rows[0]) return res.status(400).json({ error: 'CHAMBER_NOT_FOUND' });
   const hash = await bcrypt.hash(password, 12);
   const result = await pool.query(
     `INSERT INTO users(full_name, phone, password_hash, role, chamber_id)
