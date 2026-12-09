@@ -1104,6 +1104,7 @@ private fun ChambersScreen(
                                 }
                             }
                             if (membership.optString("status") == "ACTIVE") {
+                                OutlinedButton(onClick = { openChamberChat(user.optString("id"), JSONObject().put("id", user.optString("id")).put("full_name", membership.optString("chamber_name", "Моя палата"))) }, modifier = Modifier.fillMaxWidth()) { Text("Написать в палату") }
                                 var duesAmount by remember(membership.optString("id")) { mutableStateOf(membership.optString("dues_amount").takeIf { it != "null" } ?: "") }
                                 var dueDate by remember(membership.optString("id")) { mutableStateOf(membership.optString("next_due_date").takeIf { it != "null" } ?: "") }
                                 var reportMonths by remember(membership.optString("id")) { mutableStateOf("1") }
@@ -2080,53 +2081,39 @@ private fun roleLabel(role: String): String = when (role) {
 
 
 @Composable
-private fun ComplaintsScreen(
-    role: String,
-    complaints: List<JSONObject>,
-    onRefresh: () -> Unit,
-    onAccept: (JSONObject) -> Unit,
-    onOpenChat: (JSONObject) -> Unit
-) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Жалобы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
-        }
-        if (complaints.isEmpty()) {
-            Text("Жалоб пока нет.", color = Color.Gray, modifier = Modifier.padding(top = 12.dp))
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-                items(complaints, key = { it.optString("id") }) { item ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(item.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
-                            if (item.optString("client_name").isNotBlank())
-                                Text("Заявитель: "+item.optString("client_name"), color = Color.Gray, fontSize = 12.sp)
-                            if (item.optString("consultant_name").isNotBlank())
-                                Text("Юрист: "+item.optString("consultant_name"), color = Color.Gray, fontSize = 12.sp)
-                            if (item.optString("chamber_name").isNotBlank())
-                                Text("Палата: "+item.optString("chamber_name"), color = Color.Gray, fontSize = 12.sp)
-                            Text(item.optString("description"), fontSize = 13.sp)
-                            Text("Статус: "+statusLabel(item.optString("status")), color = Blue, fontSize = 12.sp)
-                            if (role == "CHAMBER" && item.optString("status") == "NEW") {
-                                Button(onClick = { onAccept(item) }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Принять в рассмотрение")
-                                }
-                            } else if (item.optString("status") == "NEW") {
-                                Text("Чат откроется после принятия жалобы палатой.", color = Color.Gray, fontSize = 12.sp)
-                            } else {
-                                OutlinedButton(onClick = { onOpenChat(item) }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Открыть чат рассмотрения")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+private fun ComplaintsScreen(role: String, complaints: List<JSONObject>, onRefresh: () -> Unit, onAccept: (JSONObject) -> Unit, onOpenChat: (JSONObject) -> Unit) {
+ var selectedProfile by remember { mutableStateOf<Pair<String,List<JSONObject>>?>(null) }
+ val grouped = complaints.groupBy { item -> if (role == "CLIENT") item.optString("consultant_name").ifBlank { "Юрист" } else item.optString("client_name").ifBlank { "Профиль заявителя" } }.toList().sortedBy { it.first.lowercase() }
+ Column(Modifier.fillMaxSize().padding(16.dp)) {
+  Row(verticalAlignment = Alignment.CenterVertically) { Text("Жалобы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") } }
+  Text("Сведения о жалобах скрыты в списке. Нажмите на имя профиля, чтобы открыть материалы.", color = Color.Gray, fontSize = 12.sp)
+  if (complaints.isEmpty()) Text("Жалоб пока нет.", color = Color.Gray, modifier = Modifier.padding(top = 12.dp))
+  else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+   items(grouped, key = { it.first }) { (profileName, profileComplaints) -> Card(colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(14.dp)) {
+    TextButton(onClick = { selectedProfile = profileName to profileComplaints }, contentPadding = PaddingValues(0.dp)) { Text(profileName, color = Navy, fontWeight = FontWeight.Bold) }
+    Text("Жалоб: ${profileComplaints.size}", color = Color.Gray, fontSize = 11.sp)
+   } } }
+  }
+ }
+ selectedProfile?.let { (profileName, profileComplaints) -> AlertDialog(
+  onDismissRequest = { selectedProfile = null }, title = { Text(profileName, color = Navy, fontWeight = FontWeight.Bold) },
+  text = { LazyColumn(modifier = Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+   items(profileComplaints, key = { it.optString("id") }) { item -> Card(colors = CardDefaults.cardColors(containerColor = Pale)) { Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Text(item.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
+    if (item.optString("client_name").isNotBlank()) Text("Заявитель: " + item.optString("client_name"), fontSize = 11.sp, color = Color.Gray)
+    if (item.optString("consultant_name").isNotBlank()) Text("Юрист: " + item.optString("consultant_name"), fontSize = 11.sp, color = Color.Gray)
+    if (item.optString("chamber_name").isNotBlank()) Text("Палата: " + item.optString("chamber_name"), fontSize = 11.sp, color = Color.Gray)
+    Text(item.optString("description"), fontSize = 13.sp)
+    Text("Дата: " + item.optString("created_at"), color = Color.Gray, fontSize = 10.sp)
+    Text("Статус: " + statusLabel(item.optString("status")), color = Blue, fontSize = 12.sp)
+    if (item.optString("resolution").isNotBlank()) Text("Решение: " + item.optString("resolution"), fontSize = 12.sp)
+    if (role == "CHAMBER" && item.optString("status") == "NEW") Button(onClick = { onAccept(item) }, modifier = Modifier.fillMaxWidth()) { Text("Принять в рассмотрение") }
+    else if (item.optString("status") != "NEW") OutlinedButton(onClick = { onOpenChat(item) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат рассмотрения") }
+    else Text("Чат откроется после принятия жалобы палатой.", color = Color.Gray, fontSize = 11.sp)
+   } } }
+  } }, confirmButton = { TextButton(onClick = { selectedProfile = null }) { Text("Закрыть") } })
+ }
 }
-
 @Composable
 private fun ComplaintChatDialog(
     complaint: JSONObject,
@@ -2219,6 +2206,7 @@ private fun ChatDialog(
                         Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
                             Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
+                            Text("Отправлено: " + message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
                             if (message.optString("attachment_url").startsWith("https://")) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
