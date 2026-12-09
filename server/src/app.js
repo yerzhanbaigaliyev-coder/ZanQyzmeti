@@ -135,13 +135,19 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT u.id, u.full_name, cp.region, cp.experience_years, cp.specialties, cp.bio,
-            cp.registration_number, cp.membership_status, c.name AS chamber_name, c.registry_verified
+    `SELECT u.id, u.full_name, u.avatar_url, cp.region, cp.experience_years, cp.specialties, cp.bio,
+            cp.registration_number, cp.membership_status, c.name AS chamber_name,
+            COALESCE(rv.review_count,0)::int AS review_count,
+            COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating
      FROM consultant_profiles cp
      JOIN users u ON u.id = cp.user_id
      LEFT JOIN chambers c ON c.id = cp.chamber_id
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*) AS review_count, AVG(rating) AS average_rating
+       FROM service_reviews WHERE subject_id = u.id
+     ) rv ON TRUE
      WHERE u.status = 'ACTIVE'
-     ORDER BY u.full_name`
+     ORDER BY average_rating DESC, review_count DESC, u.full_name`
   );
   res.json({ consultants: result.rows });
 }));
@@ -206,6 +212,14 @@ app.post('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
   await audit(req.user.id,'PROFILE_AVATAR_UPDATED','USER',req.user.id);
   const url = await createDocumentSignedUrl(saved.storagePath,3600);
   res.status(201).json({message:'Фотография профиля сохранена.',avatarPath:saved.storagePath,url});
+}));
+
+app.get('/api/profiles/:id/avatar/url', requireAuth, asyncRoute(async (req,res) => {
+  const result = await pool.query("SELECT avatar_url FROM users WHERE id=$1 AND status='ACTIVE' AND role='CONSULTANT'", [req.params.id]);
+  const storagePath = result.rows[0]?.avatar_url;
+  if (!storagePath) return res.status(404).json({error:'AVATAR_NOT_FOUND',message:'Фото не добавлено.'});
+  const url = await createDocumentSignedUrl(storagePath,3600);
+  res.json({url,expiresIn:3600});
 }));
 
 app.get('/api/profile/avatar/url', requireAuth, asyncRoute(async (req,res) => {
@@ -1277,7 +1291,7 @@ app.patch('/api/completions/:id/confirm', requireAuth, asyncRoute(async (req, re
 app.post('/api/agreements/:id/review', requireAuth, asyncRoute(async (req, res) => {
   const rating = Number(req.body?.rating);
   const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0,2000) : '';
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'INVALID_RATING' });
+  if (!Number.isInteger(rating) || rating < 0 || rating > 10) return res.status(400).json({ error: 'INVALID_RATING', message: 'Оценка должна быть целым числом от 0 до 10.' });
   const agreement = await pool.query(
     `SELECT sa.request_id, sa.client_id, sa.consultant_id, sc.status AS completion_status
      FROM service_agreements sa JOIN service_completions sc ON sc.agreement_id = sa.id
@@ -1289,7 +1303,10 @@ app.post('/api/agreements/:id/review', requireAuth, asyncRoute(async (req, res) 
   const subjectId = req.user.id === a.client_id ? a.consultant_id : a.client_id;
   const result = await pool.query(
     `INSERT INTO service_reviews(request_id, reviewer_id, subject_id, rating, comment)
-     VALUES($1,$2,$3,$4,$5) RETURNING *`,
+     VALUES($1,$2,$3,$4,$5)
+     ON CONFLICT(request_id, reviewer_id) DO UPDATE
+       SET rating = EXCLUDED.rating, comment = EXCLUDED.comment
+     RETURNING *`,
     [a.request_id, req.user.id, subjectId, rating, comment]);
   await audit(req.user.id, 'SERVICE_REVIEW_CREATED', 'SERVICE_REVIEW', result.rows[0].id);
   res.status(201).json({ review: result.rows[0], message: 'Оценка и отзыв опубликованы в профиле.' });
