@@ -3,6 +3,39 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import bcrypt from 'bcryptjs';
 
+
+async function ensureMembershipSchema() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS chamber_memberships (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      chamber_id UUID NOT NULL REFERENCES chambers(id) ON DELETE CASCADE,
+      consultant_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      initiated_by UUID NOT NULL REFERENCES users(id),
+      status VARCHAR(20) NOT NULL DEFAULT 'REQUESTED'
+        CHECK (status IN ('REQUESTED', 'INVITED', 'ACTIVE', 'REJECTED')),
+      message TEXT,
+      decision_note TEXT,
+      decided_by UUID REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(chamber_id, consultant_id)
+    )
+  `);
+  await pool.query(`
+    ALTER TABLE consultant_profiles
+      ADD COLUMN IF NOT EXISTS membership_status VARCHAR(20) NOT NULL DEFAULT 'NONE'
+      CHECK (membership_status IN ('NONE', 'REQUESTED', 'INVITED', 'ACTIVE', 'REJECTED'))
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS chamber_memberships_chamber_status_idx
+    ON chamber_memberships(chamber_id, status, created_at DESC)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS chamber_memberships_consultant_idx
+    ON chamber_memberships(consultant_id, created_at DESC)
+  `);
+}
+
 async function bootstrapAdmin() {
   const fullName = process.env.ADMIN_FULL_NAME?.trim();
   const phone = process.env.ADMIN_PHONE?.trim();
@@ -35,6 +68,7 @@ async function bootstrapAdmin() {
   console.log('Admin bootstrap: administrator account created.');
 }
 
+await ensureMembershipSchema();
 await bootstrapAdmin();
 
 const server = app.listen(config.port, '0.0.0.0', () => {
