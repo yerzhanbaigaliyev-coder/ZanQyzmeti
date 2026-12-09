@@ -157,8 +157,8 @@ private fun compressAvatar(source: ByteArray): ByteArray {
     decoded.recycle()
     return output.toByteArray()
 }
-private fun loadAvatarBitmap(url: String, onLoaded: (android.graphics.Bitmap) -> Unit) {
-    AvatarImageCache.get(url)?.let { onLoaded(it); return }
+private fun loadAvatarBitmap(url: String, cacheKey: String = url, onLoaded: (android.graphics.Bitmap) -> Unit) {
+    AvatarImageCache.get(cacheKey)?.let { onLoaded(it); return }
     Thread {
         var connection: HttpURLConnection? = null
         try {
@@ -171,7 +171,7 @@ private fun loadAvatarBitmap(url: String, onLoaded: (android.graphics.Bitmap) ->
             var sample = 1
             while (bounds.outWidth / sample > 640 || bounds.outHeight / sample > 640) sample *= 2
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@Thread
-            AvatarImageCache.put(url, bitmap)
+            AvatarImageCache.put(cacheKey, bitmap)
             onLoaded(bitmap)
         } catch (_: Exception) {
         } finally { connection?.disconnect() }
@@ -1140,7 +1140,7 @@ private fun ProfileScreen(
                             onSuccess = { response ->
                                 uploadStatus = response.optString("message", "Фото профиля сохранено.")
                                 val url = response.optString("url")
-                                if (url.startsWith("https://")) loadAvatarBitmap(url) { bitmap ->
+                                if (url.startsWith("https://")) loadAvatarBitmap(url, response.optString("avatarPath")) { bitmap ->
                                     (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
                                 }
                                 user.put("avatar_url", response.optString("avatarPath"))
@@ -1183,7 +1183,7 @@ private fun ProfileScreen(
         if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") {
             ApiClient.call("GET", "/api/profile/avatar/url", onSuccess = { response ->
                 val url = response.optString("url")
-                if (url.startsWith("https://")) loadAvatarBitmap(url) { bitmap ->
+                if (url.startsWith("https://")) loadAvatarBitmap(url, user.optString("avatar_url")) { bitmap ->
                     (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
                 }
             }, onError = {})
