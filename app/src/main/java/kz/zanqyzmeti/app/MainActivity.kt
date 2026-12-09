@@ -122,6 +122,7 @@ fun ZanQyzmetiApp() {
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
     var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var gratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
     var memberships by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
     var offers by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -154,7 +155,10 @@ fun ZanQyzmetiApp() {
                 ApiClient.call("GET", "/api/chamber/memberships", onSuccess = { membershipResponse ->
                     memberships = membershipResponse.optJSONArray("memberships").objects()
                     ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
-                        complaints = it.optJSONArray("complaints").objects(); busy = false
+                        complaints = it.optJSONArray("complaints").objects()
+                        ApiClient.call("GET", "/api/chamber/gratitudes", onSuccess = {
+                            gratitudes = it.optJSONArray("gratitudes").objects(); busy = false
+                        }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
             tab == "Палаты" && current.optString("role") == "CONSULTANT" ->
@@ -290,6 +294,7 @@ fun ZanQyzmetiApp() {
                             user = user!!,
                             chambers = chambers,
                             complaints = complaints,
+                            gratitudes = gratitudes,
                             memberships = memberships,
                             consultantDirectory = consultantDirectory,
                             onRefresh = ::reload,
@@ -656,6 +661,7 @@ private fun ChambersScreen(
     user: JSONObject,
     chambers: List<JSONObject>,
     complaints: List<JSONObject>,
+    gratitudes: List<JSONObject>,
     memberships: List<JSONObject>,
     consultantDirectory: List<JSONObject>,
     onRefresh: () -> Unit,
@@ -723,6 +729,18 @@ private fun ChambersScreen(
                                     OutlinedButton(onClick = { onMembershipDecision(membership.optString("id"), "REJECT") }) { Text("Отклонить") }
                                 }
                             }
+                        }
+                    }
+                }
+                item { Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold) }
+                if (gratitudes.isEmpty()) item { Text("Благодарностей пока нет.", color = Color.Gray) }
+                items(gratitudes, key = { it.optString("id") }) { gratitude ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text("Юрист: ${gratitude.optString("consultant_name")}", color = Navy, fontWeight = FontWeight.Bold)
+                            Text("Клиент: ${gratitude.optString("client_name")}", color = Color.Gray, fontSize = 12.sp)
+                            Text(gratitude.optString("message"), fontSize = 13.sp)
+                            Text(gratitude.optString("request_title"), color = Blue, fontSize = 11.sp)
                         }
                     }
                 }
@@ -808,11 +826,17 @@ private fun ProfileScreen(
     var specialties by remember(user) { mutableStateOf(user.optJSONArray("specialties")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } } ?: "") }
     var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
     var documents by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var receivedGratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
     val context = LocalContext.current
     LaunchedEffect(user.optString("id"), user.optString("chamber_id")) {
         ApiClient.call("GET", "/api/my/documents", onSuccess = {
             documents = it.optJSONArray("documents").objects()
         }, onError = {})
+        if (role == "CONSULTANT") {
+            ApiClient.call("GET", "/api/profiles/${user.optString("id")}/reputation", onSuccess = {
+                receivedGratitudes = it.optJSONArray("gratitudes").objects()
+            }, onError = {})
+        }
     }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -871,6 +895,20 @@ private fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Сохранить и отправить на проверку") }
                 Text("После изменения профиля статус проверки сбрасывается до повторного подтверждения.", color = Color.Gray, fontSize = 11.sp)
+            }
+        }
+        if (role == "CONSULTANT") {
+            item {
+                Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
+                if (receivedGratitudes.isEmpty()) Text("Пока нет благодарностей.", color = Color.Gray, fontSize = 12.sp)
+                receivedGratitudes.forEach { gratitude ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Text(gratitude.optString("client_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(gratitude.optString("message"), color = Color.DarkGray, fontSize = 13.sp)
+                        }
+                    }
+                }
             }
         }
         item {
