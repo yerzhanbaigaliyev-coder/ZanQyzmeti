@@ -2061,6 +2061,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
     var avatar by remember(consultant.optString("id")) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var expanded by remember(consultant.optString("id")) { mutableStateOf(false) }
     var docs by remember(consultant.optString("id")) { mutableStateOf(emptyList<JSONObject>()) }
+    var reputation by remember(consultant.optString("id")) { mutableStateOf<JSONObject?>(null) }
     val id = consultant.optString("id")
     val context = LocalContext.current
     LaunchedEffect(id, consultant.optString("avatar_url")) {
@@ -2104,6 +2105,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                 if (expanded && docs.isEmpty()) ApiClient.call("GET", "/api/profiles/$id/documents", onSuccess = {
                     docs = it.optJSONArray("documents").objects()
                 }, onError = {})
+                if (expanded && reputation == null) ApiClient.call("GET","/api/profiles/$id/reputation",onSuccess={reputation=it.optJSONObject("rating")},onError={})
             }, modifier = Modifier.fillMaxWidth()) { Text(if (expanded) "Скрыть карточку" else "Полная карточка юриста") }
             if (expanded) {
                 Divider()
@@ -2122,6 +2124,13 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                     Text("Специализация: " + (0 until specialties.length()).joinToString(", ") { specialties.optString(it) }, fontSize = 12.sp)
                 }
                 if (consultant.optString("bio").isNotBlank()) Text("О себе: ${consultant.optString("bio")}", fontSize = 12.sp)
+                Text("Репутация 360°", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                reputation?.let { rep ->
+                    Text("Качество услуги: ${rep.optString("quality_average","—")} / 10",fontSize=11.sp)
+                    Text("Соблюдение сроков: ${rep.optString("deadline_average","—")} / 10",fontSize=11.sp)
+                    Text("Коммуникация: ${rep.optString("communication_average","—")} / 10",fontSize=11.sp)
+                    Text("Соответствие результата договору: ${rep.optString("result_average","—")} / 10",fontSize=11.sp)
+                } ?: Text("Показатели качества загрузятся при открытии карточки.",color=Color.Gray,fontSize=10.sp)
                 Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 if (docs.isEmpty()) Text("Публичные документы пока не прикреплены.", color = Color.Gray, fontSize = 11.sp)
                 docs.forEach { doc ->
