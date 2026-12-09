@@ -7,7 +7,12 @@ export const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(180),
   phone,
   password: z.string().min(10).max(100),
-  role: z.enum(['CLIENT', 'CONSULTANT']).default('CLIENT')
+  role: z.enum(['CLIENT', 'CONSULTANT', 'CHAMBER']).default('CLIENT'),
+  chamberName: z.string().trim().min(3).max(220).optional(),
+  chamberRegion: z.string().trim().min(2).max(160).optional(),
+  chamberPhone: phone.optional(),
+  chamberEmail: z.string().email().max(180).optional(),
+  registryNumber: z.string().trim().max(100).optional()
 });
 export const loginSchema = z.object({ phone, password: z.string().min(1).max(100) });
 
