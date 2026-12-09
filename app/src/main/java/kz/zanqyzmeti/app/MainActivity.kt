@@ -681,11 +681,11 @@ private fun RequestCard(
                         "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить условия договора") }
                         "ACTIVE" -> Text("Договор согласован. Юрист приступил к работе.", color = Blue, fontSize = 12.sp)
                     }
-                    if (item.optString("completion_status") == "PENDING") {
-                        OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
-                    } else if (item.optString("completion_status") == "CONFIRMED") {
-                        OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить юриста") }
-                    }
+                }
+                if (item.optString("completion_status") == "PENDING") {
+                    OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
+                } else if (item.optString("completion_status") == "CONFIRMED") {
+                    OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить юриста") }
                 }
                 Text("Статус: ${item.optString("status")}", color = Color.Gray, fontSize = 11.sp)
             }
