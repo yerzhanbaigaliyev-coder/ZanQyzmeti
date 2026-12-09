@@ -1091,6 +1091,10 @@ private fun ChambersScreen(
                                 Text(membership.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
                             }
                             Text("Статус членства: ${statusLabel(membership.optString("status"))}", color = Blue, fontSize = 12.sp)
+                            val memberOffice = membership.optString("office_address").takeUnless { it.isBlank() || it == "null" }
+                            val memberServiceId = membership.optString("service_id_number").takeUnless { it.isBlank() || it == "null" }
+                            Text("Адрес офиса: ${memberOffice ?: "не указан"}", fontSize = 12.sp)
+                            Text("Номер служебного удостоверения: ${memberServiceId ?: "не указан"}", fontSize = 12.sp)
                             OutlinedButton(onClick = { openConsultantProfile(membership) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть профиль юриста") }
                             if (membership.optString("status") == "REQUESTED") {
                                 Text("После принятия палата сможет установить сумму и дату оплаты взноса.", color = Color.Gray, fontSize = 11.sp)
@@ -1817,6 +1821,11 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                     Text("Оценок: ${consultant.optInt("review_count")}", color = Color.Gray, fontSize = 10.sp)
                 }
             }
+            // Эти два поля показываем сразу, а не только в раскрываемой части карточки.
+            val office = consultant.optString("office_address").takeUnless { it.isBlank() || it == "null" }
+            val serviceId = consultant.optString("service_id_number").takeUnless { it.isBlank() || it == "null" }
+            Text("Адрес офиса: ${office ?: "не указан"}", fontSize = 12.sp, color = Color.DarkGray)
+            Text("Служебное удостоверение: ${serviceId ?: "не указан"}", fontSize = 12.sp, color = Color.DarkGray)
             OutlinedButton(onClick = {
                 expanded = !expanded
                 if (expanded && docs.isEmpty()) ApiClient.call("GET", "/api/profiles/$id/documents", onSuccess = {
@@ -1828,8 +1837,8 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                 Text("Контактная информация", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Text("ФИО: ${consultant.optString("full_name")}", fontSize = 12.sp)
                 Text("Мобильный телефон: ${consultant.optString("phone").ifBlank { "не указан" }}", fontSize = 12.sp)
-                Text("Адрес офиса: ${consultant.optString("office_address").ifBlank { "не указан" }}", fontSize = 12.sp)
-                Text("Номер служебного удостоверения: ${consultant.optString("service_id_number").ifBlank { "не указан" }}", fontSize = 12.sp)
+                Text("Адрес офиса: ${office ?: "не указан"}", fontSize = 12.sp)
+                Text("Номер служебного удостоверения: ${serviceId ?: "не указан"}", fontSize = 12.sp)
                 Text("Регистрационный номер: ${consultant.optString("registration_number").ifBlank { "—" }}", fontSize = 12.sp)
                 Text("Палата: ${consultant.optString("chamber_name").ifBlank { "не состоит / не указана" }}", fontSize = 12.sp)
                 val memberDate = consultant.optString("membership_accepted_at").takeIf { it.isNotBlank() && it != "null" }?.take(10)
