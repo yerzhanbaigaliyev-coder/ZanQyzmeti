@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS consultation_bookings (
 CREATE INDEX IF NOT EXISTS consultation_bookings_client_idx
   ON consultation_bookings(client_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS consultation_bookings_consultant_idx
-  ON consultation_bookings(consultant_id, starts_at DESC) 
+  ON consultation_bookings(consultant_id, created_at DESC) 
   WHERE status IN ('PENDING','CONFIRMED');
 
 CREATE TABLE IF NOT EXISTS service_case_events (
