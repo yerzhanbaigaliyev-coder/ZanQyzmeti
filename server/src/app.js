@@ -282,7 +282,7 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
     if (!row || !['REQUESTED','INVITED'].includes(row.status)) return null;
     if (decision === 'ACCEPT') {
       const current = await client.query(
-        "SELECT chamber_id FROM consultant_profiles WHERE user_id = $1 AND membership_status = 'ACTIVE' AND chamber_id IS DISTINCT FROM $2",
+        "SELECT chamber_id FROM consultant_profiles WHERE user_id = $1 AND membership_status = 'ACTIVE' AND chamber_id IS DISTINCT FROM $2 FOR UPDATE",
         [row.consultant_id, req.user.chamber_id]
       );
       if (current.rows[0]) return { error: 'ALREADY_MEMBER' };
@@ -348,7 +348,7 @@ app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRol
       );
     } else {
       await client.query(
-        "UPDATE consultant_profiles SET membership_status = 'REJECTED', updated_at = NOW() WHERE user_id = $1 AND chamber_id IS DISTINCT FROM $2",
+        "UPDATE consultant_profiles SET membership_status = CASE WHEN chamber_id IS NULL THEN 'REJECTED' ELSE 'ACTIVE' END, updated_at = NOW() WHERE user_id = $1 AND chamber_id IS DISTINCT FROM $2",
         [req.user.id, row.chamber_id]
       );
     }
