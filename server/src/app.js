@@ -125,7 +125,8 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, u.phone, u.role, u.status, u.chamber_id, u.avatar_url,
             cp.verification_status, cp.membership_status, cp.chamber_id AS consultant_chamber_id, cp.registration_number, cp.region,
-            cp.experience_years, cp.specialties, cp.bio
+            cp.experience_years, cp.specialties, cp.bio, cp.office_address, cp.service_id_number, cp.public_status,
+            cp.membership_accepted_at, cp.membership_certificate_document_id
      FROM users u LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
      WHERE u.id = $1`,
     [req.user.id]
@@ -135,8 +136,9 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT u.id, u.full_name, u.avatar_url, cp.region, cp.experience_years, cp.specialties, cp.bio,
-            cp.registration_number, cp.membership_status, c.name AS chamber_name,
+    `SELECT u.id, u.full_name, u.phone, u.avatar_url, cp.region, cp.experience_years, cp.specialties, cp.bio,
+            cp.registration_number, cp.membership_status, cp.office_address, cp.service_id_number, cp.public_status,
+            cp.membership_accepted_at, cp.membership_certificate_document_id, c.name AS chamber_name,
             COALESCE(rv.review_count,0)::int AS review_count,
             COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating
      FROM consultant_profiles cp
@@ -161,19 +163,48 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRout
        experience_years = COALESCE($4, experience_years),
        specialties = COALESCE($5, specialties),
        bio = COALESCE($6, bio),
+       office_address = COALESCE($7, office_address),
+       service_id_number = COALESCE($8, service_id_number),
+       public_status = COALESCE($9, public_status),
        verification_status = 'PENDING',
        verification_note = NULL,
        verified_at = NULL,
        updated_at = NOW()
      WHERE user_id = $1
-     RETURNING user_id, registration_number, region, experience_years, specialties, bio, verification_status`,
+     RETURNING user_id, registration_number, region, experience_years, specialties, bio, office_address,
+               service_id_number, public_status, membership_accepted_at, membership_certificate_document_id, verification_status`,
     [req.user.id, data.registrationNumber ?? null, data.region ?? null,
-      data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null]
+      data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null,
+      data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null]
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
   res.json({ profile: result.rows[0], message: 'Профиль сохранён и отправлен на проверку.' });
 }));
 
+
+app.post('/api/consultants/me/membership-certificate', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const mimeType=req.body?.mimeType;
+  const base64=req.body?.base64;
+  if(!['application/pdf','image/jpeg','image/png'].includes(mimeType) || typeof base64!=='string')
+    return res.status(400).json({error:'INVALID_CERTIFICATE',message:'Выписка должна быть в формате PDF, JPG или PNG.'});
+  const member=await pool.query(
+    "SELECT chamber_id,membership_status,membership_accepted_at FROM consultant_profiles WHERE user_id=$1",
+    [req.user.id]
+  );
+  if(!member.rows[0] || member.rows[0].membership_status!=='ACTIVE' || !member.rows[0].chamber_id)
+    return res.status(409).json({error:'ACTIVE_MEMBERSHIP_REQUIRED',message:'Прикрепить выписку о членстве можно после подтверждения членства палатой.'});
+  const saved=await saveProfileDocument({ownerType:'CONSULTANT',ownerId:req.user.id,name:'Выписка о членстве в палате',mimeType,base64});
+  const doc=await pool.query(
+    `INSERT INTO profile_documents(owner_type,owner_id,uploaded_by,document_name,mime_type,storage_path,size_bytes,visibility)
+     VALUES('CONSULTANT',$1,$1,'Выписка о членстве в палате',$2,$3,$4,'PUBLIC')
+     RETURNING id,document_name,mime_type,size_bytes,created_at`,
+    [req.user.id,saved.mimeType,saved.storagePath,saved.sizeBytes]
+  );
+  await pool.query('UPDATE consultant_profiles SET membership_certificate_document_id=$2,updated_at=NOW() WHERE user_id=$1',[req.user.id,doc.rows[0].id]);
+  await audit(req.user.id,'MEMBERSHIP_CERTIFICATE_UPLOADED','CONSULTANT',req.user.id,{documentId:doc.rows[0].id});
+  res.status(201).json({document:doc.rows[0],membershipAcceptedAt:member.rows[0].membership_accepted_at,
+    message:'Выписка о членстве добавлена в общедоступную карточку юриста.'});
+}));
 
 app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
   const ownerType = req.user.role === 'CHAMBER' ? 'CHAMBER' : req.user.role;
@@ -291,9 +322,12 @@ app.get('/api/profiles/:id/documents', asyncRoute(async (req,res) => {
   const owner=await pool.query("SELECT id, role FROM users WHERE id=$1 AND role IN ('CLIENT','CONSULTANT') AND status='ACTIVE'",[req.params.id]);
   if(!owner.rows[0]) return res.status(404).json({error:'PROFILE_NOT_FOUND'});
   const result=await pool.query(
-    `SELECT id,document_name,mime_type,size_bytes,created_at
-     FROM profile_documents WHERE owner_type=$2 AND owner_id=$1 AND visibility='PUBLIC'
-     ORDER BY created_at DESC`,[req.params.id,owner.rows[0].role]);
+    `SELECT d.id,d.document_name,d.mime_type,d.size_bytes,d.created_at,
+            (d.id=cp.membership_certificate_document_id) AS is_membership_certificate
+     FROM profile_documents d
+     LEFT JOIN consultant_profiles cp ON cp.user_id=d.owner_id AND d.owner_type='CONSULTANT'
+     WHERE d.owner_type=$2 AND d.owner_id=$1 AND d.visibility='PUBLIC'
+     ORDER BY (d.id=cp.membership_certificate_document_id) DESC,d.created_at DESC`,[req.params.id,owner.rows[0].role]);
   res.json({documents:result.rows});
 }));
 
@@ -621,7 +655,7 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
         [row.consultant_id, req.user.chamber_id, req.user.id]
       );
       await client.query(
-        "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1",
+        "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', membership_accepted_at = COALESCE(membership_accepted_at,NOW()), updated_at = NOW() WHERE user_id = $1",
         [row.consultant_id, req.user.chamber_id]
       );
     } else {
@@ -657,7 +691,7 @@ app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRol
     }
     const next = accept ? 'ACTIVE' : 'REJECTED';
     await client.query(
-      'UPDATE chamber_memberships SET status = $2, decided_by = $3, updated_at = NOW() WHERE id = $1',
+      'UPDATE chamber_memberships SET status = $2, accepted_at = CASE WHEN $2 = \'ACTIVE\' THEN COALESCE(accepted_at,NOW()) ELSE accepted_at END, decided_by = $3, updated_at = NOW() WHERE id = $1',
       [row.id, next, req.user.id]
     );
     if (accept) {
@@ -666,7 +700,7 @@ app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRol
         [req.user.id, req.user.id, row.chamber_id]
       );
       await client.query(
-        "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1",
+        "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', membership_accepted_at = COALESCE(membership_accepted_at,NOW()), updated_at = NOW() WHERE user_id = $1",
         [req.user.id, row.chamber_id]
       );
     } else {
