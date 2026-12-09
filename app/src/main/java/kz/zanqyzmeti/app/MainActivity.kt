@@ -273,7 +273,7 @@ fun ZanQyzmetiApp() {
                 ApiClient.call("GET", "/api/knowledge/articles", onSuccess = { knowledgeArticles = it.optJSONArray("articles").objects(); busy = false }, onError = ::notifyError)
             tab == "Консультации" && current.optString("role") in listOf("CLIENT","CONSULTANT") ->
                 ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
-                    if (current.optString("role") == "CONSULTANT") ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError) else busy=false
+                    ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError)
                 }, onError = ::notifyError)
             tab == "Юристы" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
@@ -969,7 +969,7 @@ private fun HomeScreen(
             Text("Цифровые инструменты", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onAssistant, modifier = Modifier.weight(1f)) { Text("ИИ-помощник") }
+                    OutlinedButton(onClick = onAssistant, modifier = Modifier.weight(1f)) { Text("Правовой помощник") }
                     OutlinedButton(onClick = onKnowledge, modifier = Modifier.weight(1f)) { Text("База знаний") }
                 }
                 if (role in listOf("CLIENT","CONSULTANT")) {
