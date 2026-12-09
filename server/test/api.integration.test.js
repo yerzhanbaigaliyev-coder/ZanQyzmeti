@@ -161,4 +161,55 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
 
   const ownerOnly = await api('/api/requests/' + requestId, 'GET', undefined, consultantToken);
   assert.equal(ownerOnly.status, 403);
+
+  const selfChamber = await api('/api/auth/register', 'POST', {
+    fullName: 'CI Self Registered Chamber Representative',
+    phone: '+7705' + suffix,
+    password,
+    role: 'CHAMBER',
+    chamberName: 'CI Self Registered Chamber',
+    chamberRegion: 'Astana',
+    chamberPhone: '+7705' + suffix
+  });
+  assert.equal(selfChamber.status, 201);
+  assert.equal(selfChamber.body.chamber.status, 'PENDING');
+  const selfChamberToken = selfChamber.body.token;
+  const selfChamberId = selfChamber.body.chamber.id;
+
+  const independentConsultant = await api('/api/auth/register', 'POST', {
+    fullName: 'CI Independent Consultant',
+    phone: '+7706' + suffix,
+    password,
+    role: 'CONSULTANT'
+  });
+  assert.equal(independentConsultant.status, 201);
+  const independentConsultantToken = independentConsultant.body.token;
+
+  const membershipRequest = await api('/api/consultants/me/chamber-request', 'POST', {
+    chamberId: selfChamberId
+  }, independentConsultantToken);
+  assert.equal(membershipRequest.status, 201);
+  assert.equal(membershipRequest.body.membership.status, 'REQUESTED');
+
+  const chamberMemberships = await api('/api/chamber/memberships', 'GET', undefined, selfChamberToken);
+  assert.equal(chamberMemberships.status, 200);
+  assert.equal(chamberMemberships.body.memberships.length, 1);
+  const membershipId = chamberMemberships.body.memberships[0].id;
+
+  const chamberDecision = await api('/api/chamber/memberships/' + membershipId, 'PATCH', {
+    decision: 'ACCEPT',
+    note: 'Membership confirmed by the chamber.'
+  }, selfChamberToken);
+  assert.equal(chamberDecision.status, 200);
+  assert.equal(chamberDecision.body.membership.status, 'ACTIVE');
+
+  const consultantMe = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
+  assert.equal(consultantMe.status, 200);
+  assert.equal(consultantMe.body.user.membership_status, 'ACTIVE');
+  assert.equal(consultantMe.body.user.consultant_chamber_id, selfChamberId);
+
+  const membershipBasedAccess = await api('/api/requests', 'GET', undefined, independentConsultantToken);
+  assert.equal(membershipBasedAccess.status, 200);
+  assert.equal(membershipBasedAccess.body.notice, undefined);
+
 });
