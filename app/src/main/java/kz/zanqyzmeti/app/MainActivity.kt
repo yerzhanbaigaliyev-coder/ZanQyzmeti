@@ -241,6 +241,12 @@ fun ZanQyzmetiApp() {
     var documentsTitle by remember { mutableStateOf("Документы профиля") }
     var profileDocuments by remember { mutableStateOf(emptyList<JSONObject>()) }
     var createRequest by remember { mutableStateOf(false) }
+    var knowledgeArticles by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var selectedArticle by remember { mutableStateOf<JSONObject?>(null) }
+    var consultationBookings by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var availableSlots by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var selectedConsultantForSlots by remember { mutableStateOf("") }
+    var assistantResult by remember { mutableStateOf<JSONObject?>(null) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -263,6 +269,12 @@ fun ZanQyzmetiApp() {
         val current = user ?: return
         busy = true
         when {
+            tab == "База знаний" ->
+                ApiClient.call("GET", "/api/knowledge/articles", onSuccess = { knowledgeArticles = it.optJSONArray("articles").objects(); busy = false }, onError = ::notifyError)
+            tab == "Консультации" && current.optString("role") in listOf("CLIENT","CONSULTANT") ->
+                ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
+                    if (current.optString("role") == "CONSULTANT") ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError) else busy=false
+                }, onError = ::notifyError)
             tab == "Юристы" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
             tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
@@ -421,6 +433,49 @@ fun ZanQyzmetiApp() {
                         )
                     }
                     when (tab) {
+                        "База знаний" -> KnowledgeScreen(
+                            articles = knowledgeArticles,
+                            selectedArticle = selectedArticle,
+                            onRefresh = ::reload,
+                            onOpen = { article ->
+                                ApiClient.call("GET","/api/knowledge/articles/${article.optString("slug")}",onSuccess={selectedArticle=it.optJSONObject("article")},onError=::notifyError)
+                            },
+                            onCloseArticle = { selectedArticle = null }
+                        )
+                        "Помощник" -> AssistantScreen(
+                            result = assistantResult,
+                            busy = busy,
+                            onAsk = { question ->
+                                busy = true
+                                ApiClient.call("POST","/api/assistant/triage",JSONObject().put("question",question),
+                                    onSuccess={assistantResult=it;busy=false},onError=::notifyError)
+                            }
+                        )
+                        "Консультации" -> ConsultationsScreen(
+                            user = user!!,
+                            bookings = consultationBookings,
+                            consultants = publicConsultants,
+                            slots = availableSlots,
+                            selectedConsultantId = selectedConsultantForSlots,
+                            onRefresh = ::reload,
+                            onLoadSlots = { consultantId ->
+                                selectedConsultantForSlots = consultantId
+                                ApiClient.call("GET","/api/consultants/$consultantId/availability",onSuccess={availableSlots=it.optJSONArray("slots").objects()},onError=::notifyError)
+                            },
+                            onBook = { slotId,topic ->
+                                ApiClient.call("POST","/api/consultations/book",JSONObject().put("slotId",slotId).put("topic",topic),
+                                    onSuccess={statusText=it.optString("message");availableSlots=emptyList();reload()},onError=::notifyError)
+                            },
+                            onAddSlot = { start,end,format,location ->
+                                ApiClient.call("POST","/api/consultants/me/availability",JSONObject().put("startsAt",start).put("endsAt",end).put("serviceFormat",format).put("location",location),
+                                    onSuccess={statusText=it.optString("message");reload()},onError=::notifyError)
+                            },
+                            onRespond = { id,decision ->
+                                ApiClient.call("PATCH","/api/consultations/$id/respond",JSONObject().put("decision",decision),
+                                    onSuccess={statusText=it.optString("message");reload()},onError=::notifyError)
+                            },
+                            busy = busy
+                        )
                         "Юристы" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
                         "Жалобы" -> ComplaintsScreen(
                             role = user!!.optString("role"), complaints = complaints,
@@ -530,6 +585,9 @@ fun ZanQyzmetiApp() {
                             requests = requests,
                             onRequests = { tab = "Заявки" },
                             onCreate = { createRequest = true },
+                            onAssistant = { tab = "Помощник"; reload() },
+                            onKnowledge = { tab = "База знаний"; reload() },
+                            onConsultations = { tab = "Консультации"; reload() },
                             onRefresh = ::reload
                         )
                     }
@@ -719,12 +777,155 @@ private fun AuthScreen(
         }
     }
 }
+
+@Composable
+private fun AssistantScreen(result: JSONObject?, busy: Boolean, onAsk: (String) -> Unit) {
+    var question by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Юридический помощник", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Navy)
+        Text("Опишите ситуацию. Помощник предварительно определит тему и подскажет, какие сведения собрать.", color = Color.Gray)
+        OutlinedTextField(value=question,onValueChange={question=it},label={Text("Опишите вашу ситуацию")},modifier=Modifier.fillMaxWidth(),minLines=4)
+        Button(onClick={onAsk(question.trim())},enabled=question.trim().length>=10&&!busy,modifier=Modifier.fillMaxWidth()) { Text(if(busy)"Обрабатываем…" else "Разобрать ситуацию") }
+        result?.let { data ->
+            Card(colors=CardDefaults.cardColors(containerColor=Color.White)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("Предварительная категория",fontWeight=FontWeight.Bold,color=Navy)
+                    Text(data.optString("category"),color=Blue)
+                    Text("Что подготовить",fontWeight=FontWeight.Bold,color=Navy)
+                    data.optJSONArray("checklist")?.let { arr -> for(i in 0 until arr.length()) Text("• ${arr.optString(i)}") }
+                    Text(data.optString("next_step"))
+                    Text(data.optString("disclaimer"),fontSize=11.sp,color=Red)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeScreen(
+    articles: List<JSONObject>,
+    selectedArticle: JSONObject?,
+    onRefresh: () -> Unit,
+    onOpen: (JSONObject) -> Unit,
+    onCloseArticle: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("Правовая база",fontSize=23.sp,fontWeight=FontWeight.Bold,color=Navy,modifier=Modifier.weight(1f))
+            IconButton(onClick=onRefresh){Icon(Icons.Default.Refresh,contentDescription="Обновить")}
+        }
+        Text("Справочные материалы. Перед применением проверяйте актуальную редакцию закона на официальном источнике.",color=Color.Gray,fontSize=12.sp)
+        LazyColumn(contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            items(articles,key={it.optString("slug")}) { article ->
+                Card(onClick={onOpen(article)},colors=CardDefaults.cardColors(containerColor=Color.White)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        Text(article.optString("category"),fontSize=11.sp,color=Blue)
+                        Text(article.optString("title"),fontWeight=FontWeight.Bold,color=Navy)
+                        Text(article.optString("summary"),fontSize=13.sp,color=Color.DarkGray)
+                        Text("Проверено: ${article.optString("verified_at")}",fontSize=10.sp,color=Color.Gray)
+                    }
+                }
+            }
+        }
+    }
+    selectedArticle?.let { article ->
+        AlertDialog(onDismissRequest=onCloseArticle,title={Text(article.optString("title"))},text={
+            Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(article.optString("content"))
+                Text("Источник: ${article.optString("source_url")}",color=Blue,fontSize=12.sp)
+                Text("Дата проверки: ${article.optString("verified_at")}",color=Color.Gray,fontSize=11.sp)
+            }
+        },confirmButton={TextButton(onClick=onCloseArticle){Text("Закрыть")}})
+    }
+}
+
+@Composable
+private fun ConsultationsScreen(
+    user: JSONObject,
+    bookings: List<JSONObject>,
+    consultants: List<JSONObject>,
+    slots: List<JSONObject>,
+    selectedConsultantId: String,
+    onRefresh: () -> Unit,
+    onLoadSlots: (String) -> Unit,
+    onBook: (String,String) -> Unit,
+    onAddSlot: (String,String,String,String) -> Unit,
+    onRespond: (String,String) -> Unit,
+    busy: Boolean
+) {
+    var topic by remember { mutableStateOf("") }
+    var startsAt by remember { mutableStateOf("") }
+    var endsAt by remember { mutableStateOf("") }
+    var format by remember { mutableStateOf("ONLINE") }
+    var location by remember { mutableStateOf("") }
+    val role=user.optString("role")
+    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("Консультации",fontSize=23.sp,fontWeight=FontWeight.Bold,color=Navy,modifier=Modifier.weight(1f))
+            IconButton(onClick=onRefresh){Icon(Icons.Default.Refresh,contentDescription="Обновить")}
+        }
+        if(role=="CONSULTANT") {
+            Text("Опубликуйте свободное время для записи клиентов.",color=Color.Gray,fontSize=12.sp)
+            OutlinedTextField(value=startsAt,onValueChange={startsAt=it},label={Text("Начало: 2026-12-10T10:00:00+05:00")},modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(value=endsAt,onValueChange={endsAt=it},label={Text("Окончание: 2026-12-10T11:00:00+05:00")},modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(value=location,onValueChange={location=it},label={Text("Адрес (если офлайн)")},modifier=Modifier.fillMaxWidth())
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected=format=="ONLINE",onClick={format="ONLINE"},label={Text("Онлайн")})
+                FilterChip(selected=format=="OFFLINE",onClick={format="OFFLINE"},label={Text("Офлайн")})
+            }
+            Button(onClick={onAddSlot(startsAt,endsAt,format,location)},enabled=startsAt.isNotBlank()&&endsAt.isNotBlank()&&!busy,modifier=Modifier.fillMaxWidth()){Text("Опубликовать время")}
+        } else {
+            Text("Выберите специалиста, чтобы посмотреть свободное время.",color=Color.Gray,fontSize=12.sp)
+            LazyColumn(Modifier.weight(1f,false),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                items(consultants,key={it.optString("id")}) { consultant ->
+                    OutlinedButton(onClick={onLoadSlots(consultant.optString("id"))},modifier=Modifier.fillMaxWidth()) {
+                        Text("${consultant.optString("full_name")} · ${consultant.optString("region")}")
+                    }
+                }
+            }
+            if(selectedConsultantId.isNotBlank()) {
+                Text("Свободное время",fontWeight=FontWeight.Bold,color=Navy)
+                slots.forEach { slot ->
+                    Card(colors=CardDefaults.cardColors(containerColor=Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                            Text("${slot.optString("starts_at")} — ${slot.optString("ends_at")}",fontWeight=FontWeight.Bold)
+                            Text(if(slot.optString("service_format")=="ONLINE")"Онлайн" else "Офлайн · ${slot.optString("location")}",fontSize=12.sp,color=Color.Gray)
+                            OutlinedTextField(value=topic,onValueChange={topic=it},label={Text("Тема консультации")},modifier=Modifier.fillMaxWidth())
+                            Button(onClick={onBook(slot.optString("id"),topic)},enabled=topic.trim().length>=5&&!busy){Text("Записаться")}
+                        }
+                    }
+                }
+                if(slots.isEmpty()) Text("Свободных слотов пока нет.",color=Color.Gray)
+            }
+        }
+        Text("Мои записи",fontWeight=FontWeight.Bold,color=Navy)
+        LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            items(bookings,key={it.optString("id")}) { booking ->
+                Card(colors=CardDefaults.cardColors(containerColor=Color.White)) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                        Text(if(role=="CLIENT")"Юрист: ${booking.optString("consultant_name")}" else "Клиент: ${booking.optString("client_name")}",fontWeight=FontWeight.Bold,color=Navy)
+                        Text(booking.optString("topic"))
+                        Text("${booking.optString("starts_at")} · ${booking.optString("status")}",fontSize=12.sp,color=Blue)
+                        if(role=="CONSULTANT"&&booking.optString("status")=="PENDING") Row {
+                            TextButton(onClick={onRespond(booking.optString("id"),"CONFIRMED")}){Text("Подтвердить")}
+                            TextButton(onClick={onRespond(booking.optString("id"),"CANCELLED")}){Text("Отменить")}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HomeScreen(
     user: JSONObject,
     requests: List<JSONObject>,
     onRequests: () -> Unit,
     onCreate: () -> Unit,
+    onAssistant: () -> Unit,
+    onKnowledge: () -> Unit,
+    onConsultations: () -> Unit,
     onRefresh: () -> Unit
 ) {
     val role = user.optString("role")
@@ -762,6 +963,18 @@ private fun HomeScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (role == "CLIENT") "Мои заявки" else "Обновления", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Navy, modifier = Modifier.weight(1f))
                 IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+            }
+        }
+        item {
+            Text("Цифровые инструменты", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onAssistant, modifier = Modifier.weight(1f)) { Text("ИИ-помощник") }
+                    OutlinedButton(onClick = onKnowledge, modifier = Modifier.weight(1f)) { Text("База знаний") }
+                }
+                if (role in listOf("CLIENT","CONSULTANT")) {
+                    OutlinedButton(onClick = onConsultations, modifier = Modifier.fillMaxWidth()) { Text("Запись и консультации") }
+                }
             }
         }
         if (requests.isEmpty()) {
