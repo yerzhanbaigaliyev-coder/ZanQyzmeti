@@ -46,10 +46,31 @@ CREATE TABLE IF NOT EXISTS consultant_profiles (
   bio VARCHAR(3000) NOT NULL DEFAULT '',
   verification_status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
     CHECK (verification_status IN ('PENDING', 'VERIFIED', 'REJECTED')),
+  membership_status VARCHAR(20) NOT NULL DEFAULT 'NONE'
+    CHECK (membership_status IN ('NONE', 'REQUESTED', 'INVITED', 'ACTIVE', 'REJECTED')),
   verification_note TEXT,
   verified_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS chamber_memberships (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  chamber_id UUID NOT NULL REFERENCES chambers(id) ON DELETE CASCADE,
+  consultant_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  initiated_by UUID NOT NULL REFERENCES users(id),
+  status VARCHAR(20) NOT NULL DEFAULT 'REQUESTED'
+    CHECK (status IN ('REQUESTED', 'INVITED', 'ACTIVE', 'REJECTED')),
+  message TEXT,
+  decision_note TEXT,
+  decided_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(chamber_id, consultant_id)
+);
+CREATE INDEX IF NOT EXISTS chamber_memberships_chamber_status_idx
+  ON chamber_memberships(chamber_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS chamber_memberships_consultant_idx
+  ON chamber_memberships(consultant_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS service_requests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
