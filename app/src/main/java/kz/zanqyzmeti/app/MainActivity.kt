@@ -978,14 +978,20 @@ private fun ChambersScreen(
     var announcementTitle by remember { mutableStateOf("") }
     var announcementBody by remember { mutableStateOf("") }
     var announcementStatus by remember { mutableStateOf("") }
+    var membershipDues by remember { mutableStateOf<JSONObject?>(null) }
     val context = LocalContext.current
     LaunchedEffect(role, user.optString("id")) {
         if (role == "CHAMBER") ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
             chamberAnnouncements = it.optJSONArray("announcements").objects()
         }, onError = {})
-        if (role == "CONSULTANT") ApiClient.call("GET", "/api/consultant/chamber-announcements", onSuccess = {
-            chamberAnnouncements = it.optJSONArray("announcements").objects()
-        }, onError = {})
+        if (role == "CONSULTANT") {
+            ApiClient.call("GET", "/api/consultant/chamber-announcements", onSuccess = {
+                chamberAnnouncements = it.optJSONArray("announcements").objects()
+            }, onError = {})
+            ApiClient.call("GET", "/api/consultants/me/membership-dues", onSuccess = {
+                membershipDues = it.optJSONObject("dues")
+            }, onError = {})
+        }
     }
     fun openChamberChat(consultantId: String, consultant: JSONObject) {
         chamberChatConsultant = consultant
@@ -1087,9 +1093,44 @@ private fun ChambersScreen(
                             Text("Статус членства: ${statusLabel(membership.optString("status"))}", color = Blue, fontSize = 12.sp)
                             OutlinedButton(onClick = { openConsultantProfile(membership) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть профиль юриста") }
                             if (membership.optString("status") == "REQUESTED") {
+                                Text("После принятия палата сможет установить сумму и дату оплаты взноса.", color = Color.Gray, fontSize = 11.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = { onMembershipDecision(membership.optString("id"), "ACCEPT") }) { Text("Принять") }
                                     OutlinedButton(onClick = { onMembershipDecision(membership.optString("id"), "REJECT") }) { Text("Отклонить") }
+                                }
+                            }
+                            if (membership.optString("status") == "ACTIVE") {
+                                var duesAmount by remember(membership.optString("id")) { mutableStateOf(membership.optString("dues_amount").takeIf { it != "null" } ?: "") }
+                                var dueDate by remember(membership.optString("id")) { mutableStateOf(membership.optString("next_due_date").takeIf { it != "null" } ?: "") }
+                                var reportMonths by remember(membership.optString("id")) { mutableStateOf("1") }
+                                var performance by remember(membership.optString("id")) { mutableStateOf<JSONObject?>(null) }
+                                Text("Членский взнос", color = Navy, fontWeight = FontWeight.Bold)
+                                OutlinedTextField(duesAmount, { duesAmount = it }, label = { Text("Сумма взноса, ₸") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                                OutlinedTextField(dueDate, { dueDate = it }, label = { Text("Следующая дата оплаты: ГГГГ-ММ-ДД") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                                Button(onClick = {
+                                    ApiClient.call("PUT", "/api/chamber/memberships/${membership.optString("id")}/dues",
+                                        JSONObject().put("amount", duesAmount.toDoubleOrNull()).put("nextDueDate", dueDate.trim()),
+                                        onSuccess = { announcementStatus = it.optString("message"); onRefresh() },
+                                        onError = { announcementStatus = it })
+                                }, enabled = dueDate.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && (duesAmount.isBlank() || duesAmount.toDoubleOrNull() != null),
+                                    modifier = Modifier.fillMaxWidth()) { Text("Сохранить график оплаты") }
+                                Text("Отчёт о работе юриста", color = Navy, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    listOf("1","3","6","12").forEach { period ->
+                                        FilterChip(selected = reportMonths == period, onClick = { reportMonths = period }, label = { Text("${period} мес.") })
+                                    }
+                                }
+                                OutlinedButton(onClick = {
+                                    ApiClient.call("GET", "/api/chamber/consultants/${membership.optString("consultant_id")}/performance?months=$reportMonths",
+                                        onSuccess = { performance = it.optJSONObject("report") },
+                                        onError = { announcementStatus = it })
+                                }, modifier = Modifier.fillMaxWidth()) { Text("Сформировать отчёт") }
+                                performance?.let { report ->
+                                    Text("Всего услуг: ${report.optInt("total_services")} · Исполнено: ${report.optInt("completed_services")}", color = Blue, fontSize = 12.sp)
+                                    Text("В работе: ${report.optInt("in_progress_services")} · Просрочено: ${report.optInt("overdue_services")}", fontSize = 12.sp)
+                                    Text("Отменено: ${report.optInt("cancelled_services")} · Спорных: ${report.optInt("disputed_services")}", fontSize = 12.sp)
+                                    Text("Доля исполненных: ${report.optDouble("completion_rate")}%", color = Navy, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Не исполнено/не завершено: ${report.optInt("non_completed_services")}", color = Color.Gray, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -1140,6 +1181,28 @@ private fun ChambersScreen(
                     }
                 }
                 item { Text("Моё членство", color = Navy, fontWeight = FontWeight.Bold) }
+                item {
+                    membershipDues?.let { dues ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("Членский взнос · ${dues.optString("chamber_name")}", color = Navy, fontWeight = FontWeight.Bold)
+                                Text("Сумма: ${if (dues.isNull("dues_amount")) "не установлена" else dues.optString("dues_amount")+" ₸"}")
+                                Text("Дата оплаты: ${dues.optString("next_due_date","не установлена")}")
+                                when (dues.optString("payment_status")) {
+                                    "OVERDUE" -> Text("Срок оплаты прошёл. Обратитесь в палату.", color = Red, fontWeight = FontWeight.Bold)
+                                    "DUE_SOON" -> Text("Скоро наступит срок оплаты членского взноса.", color = Color(0xFFB7791F), fontWeight = FontWeight.Bold)
+                                    else -> Text("График оплаты установлен.", color = Blue)
+                                }
+                                Button(onClick = {
+                                    ApiClient.call("POST", "/api/consultants/me/membership-dues/paid", JSONObject(),
+                                        onSuccess = { announcementStatus = it.optString("message") },
+                                        onError = { announcementStatus = it })
+                                }, modifier = Modifier.fillMaxWidth()) { Text("Сообщить палате об оплате") }
+                                Text("После уведомления палата проверит поступление платежа.", color = Color.Gray, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
                 if (memberships.isEmpty()) item { Text("Вы ещё не подавали заявки и не получали приглашения.", color = Color.Gray, fontSize = 12.sp) }
                 items(memberships, key = { it.optString("id") }) { membership ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
