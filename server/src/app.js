@@ -69,7 +69,7 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
     if (user.role === 'CHAMBER') {
       const chamber = await client.query(
         `INSERT INTO chambers(name, region, phone, email, registry_number, status, created_by)
-         VALUES($1,$2,$3,$4,$5,'ACTIVE',$6)
+         VALUES($1,$2,$3,$4,$5,'PENDING',$6)
          RETURNING id, name, region, status, registry_verified`,
         [data.chamberName, data.chamberRegion, data.chamberPhone || data.phone,
           data.chamberEmail ?? null, data.registryNumber ?? null, user.id]
