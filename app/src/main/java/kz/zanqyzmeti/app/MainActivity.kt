@@ -120,6 +120,8 @@ fun ZanQyzmetiApp() {
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
     var offers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var chatRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var chatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
     var createRequest by remember { mutableStateOf(false) }
@@ -271,6 +273,7 @@ fun ZanQyzmetiApp() {
                             onPropose = { proposalRequest = it },
                             onOffers = ::loadProposals,
                             onComplaint = { complaintRequest = it },
+                            onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                             busy = busy
                         )
                         "Палаты" -> ChambersScreen(
@@ -366,6 +369,12 @@ fun ZanQyzmetiApp() {
                             onError = ::notifyError)
                     }
                 )
+            }
+            chatRequest?.let { request ->
+                ChatDialog(request = request, user = user!!, messages = chatMessages,
+                    onRefresh = { ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
+                    onSend = { message -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { chatMessages = chatMessages + it.optJSONObject("message"); }, onError = ::notifyError) },
+                    onDismiss = { chatRequest = null })
             }
             selectedRequest?.let { request ->
                 ProposalsDialog(
@@ -523,6 +532,7 @@ private fun RequestsScreen(
     onPropose: (JSONObject) -> Unit,
     onOffers: (JSONObject) -> Unit,
     onComplaint: (JSONObject) -> Unit,
+    onChat: (JSONObject) -> Unit,
     busy: Boolean
 ) {
     val role = user.optString("role")
@@ -540,7 +550,7 @@ private fun RequestsScreen(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (requests.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (role == "CONSULTANT") "Нет открытых заявок или профиль ещё не подтверждён." else "Пока нет заявок.", color = Color.Gray)
+                Text(if (role == "CONSULTANT") "Пока нет открытых или принятых заказов." else "Пока нет заявок.", color = Color.Gray)
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -550,7 +560,8 @@ private fun RequestsScreen(
                         role = role,
                         onPropose = { onPropose(item) },
                         onOffers = { onOffers(item) },
-                        onComplaint = { onComplaint(item) }
+                        onComplaint = { onComplaint(item) },
+                        onChat = { onChat(item) }
                     )
                 }
             }
@@ -564,7 +575,8 @@ private fun RequestCard(
     role: String,
     onPropose: () -> Unit,
     onOffers: () -> Unit,
-    onComplaint: () -> Unit
+    onComplaint: () -> Unit,
+    onChat: () -> Unit
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -576,7 +588,10 @@ private fun RequestCard(
             Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
             Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
-            if (role == "CONSULTANT") {
+            if (role == "CONSULTANT" && item.optString("status") == "ASSIGNED") {
+                Text("Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с клиентом") }
+            } else if (role == "CONSULTANT") {
                 Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
                     Text(if (item.optBoolean("my_proposal")) "Вы уже откликнулись" else "Предложить цену")
                 }
@@ -586,6 +601,7 @@ private fun RequestCard(
                         Text("Отклики: ${item.optInt("proposals_count")}")
                     }
                     if (item.optString("status") == "ASSIGNED") {
+                        OutlinedButton(onClick = onChat, modifier = Modifier.weight(1f)) { Text("Чат с юристом") }
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
                     }
                 }
@@ -702,8 +718,6 @@ private fun ChambersScreen(
                                     OutlinedButton(onClick = { onAcceptInvitation(membership.optString("id"), false) }) { Text("Отклонить") }
                                 }
                             }
-                            if (membership.optBoolean("registry_verified")) Text("Палата: сведения о реестре подтверждены", color = Blue, fontSize = 11.sp)
-                            else Text("Палата: сведения о государственном реестре ещё не подтверждены", color = Red, fontSize = 11.sp)
                         }
                     }
                 }
@@ -714,11 +728,6 @@ private fun ChambersScreen(
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
-                            Text(
-                                if (chamber.optBoolean("registry_verified")) "Государственный реестр: подтверждён"
-                                else "Государственный реестр: ожидает проверки",
-                                color = if (chamber.optBoolean("registry_verified")) Blue else Red, fontSize = 11.sp
-                            )
                             when (current?.optString("status")) {
                                 "REQUESTED" -> Text("Заявка уже направлена", color = Blue)
                                 "ACTIVE" -> Text("Вы состоите в этой палате", color = Blue)
@@ -737,11 +746,6 @@ private fun ChambersScreen(
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
-                            Text(
-                                if (chamber.optBoolean("registry_verified")) "Сведения о реестре подтверждены"
-                                else "Сведения о государственном реестре ожидают проверки",
-                                color = if (chamber.optBoolean("registry_verified")) Blue else Red, fontSize = 11.sp
-                            )
                         }
                     }
                 }
@@ -947,4 +951,43 @@ private fun roleLabel(role: String): String = when (role) {
     "CHAMBER" -> "Палата"
     "ADMIN" -> "Администратор"
     else -> role
+}
+
+@Composable
+private fun ChatDialog(
+    request: JSONObject,
+    user: JSONObject,
+    messages: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onSend: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Чат по заказу") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Переписка клиента и юриста", modifier = Modifier.weight(1f), color = Color.Gray, fontSize = 11.sp)
+                    TextButton(onClick = onRefresh) { Text("Обновить") }
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(messages, key = { it.optString("id") }) { message ->
+                        val own = message.optString("sender_id") == user.optString("id")
+                        Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
+                            Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
+                        }
+                    }
+                }
+                OutlinedTextField(value = draft, onValueChange = { draft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSend(draft.trim()); draft = "" }, enabled = draft.trim().isNotEmpty()) { Text("Отправить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
 }
