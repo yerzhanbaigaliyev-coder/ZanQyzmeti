@@ -122,6 +122,19 @@ private fun JSONArray?.objects(): List<JSONObject> {
     return (0 until length()).mapNotNull { index -> optJSONObject(index) }
 }
 
+private fun deadlineRemaining(value: String): String {
+    return try {
+        val deadline = java.time.Instant.parse(value)
+        val seconds = java.time.Duration.between(java.time.Instant.now(), deadline).seconds
+        if (seconds <= 0) "Срок истёк" else {
+            val days = seconds / 86400
+            val hours = (seconds % 86400) / 3600
+            val minutes = (seconds % 3600) / 60
+            if (days > 0) "Осталось: $days дн. $hours ч." else if (hours > 0) "Осталось: $hours ч. $minutes мин." else "Осталось: $minutes мин."
+        }
+    } catch (_: Exception) { "Срок: $value" }
+}
+
 private fun JSONObject.money(field: String): String {
     val value = optString(field, "")
     return if (value.isBlank() || value == "null") "—" else "$value ₸"
@@ -141,6 +154,7 @@ fun ZanQyzmetiApp() {
     var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
     var chatRequest by remember { mutableStateOf<JSONObject?>(null) }
     var chatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var extensionRequest by remember { mutableStateOf<JSONObject?>(null) }
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
     var gratitudeRequest by remember { mutableStateOf<JSONObject?>(null) }
@@ -319,6 +333,8 @@ fun ZanQyzmetiApp() {
                                 loadProfileDocuments(ownerId, ownerTitle)
                             },
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
+                            onExtend = { extensionRequest = it },
+                            onRespondExtension = { id, decision -> ApiClient.call("PATCH", "/api/agreement-extensions/$id/respond", JSONObject().put("decision", decision), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onComplete = { request -> ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/completion", JSONObject().put("completionNote", "Юрист отметил выполнение заказа. Просьба проверить результат и подтвердить завершение."), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             busy = busy
@@ -373,6 +389,8 @@ fun ZanQyzmetiApp() {
                                     onError = ::notifyError)
                             },
                             onLogout = { ApiClient.token = null; user = null; requests = emptyList(); statusText = "" },
+                            onDeleteDocument = { id -> ApiClient.call("DELETE", "/api/profile-documents/$id", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onDeleteAccount = { password -> ApiClient.call("DELETE", "/api/account", JSONObject().put("password", password), onSuccess = { ApiClient.token = null; user = null; statusText = it.optString("message") }, onError = ::notifyError) },
                             busy = busy
                         )
                         else -> HomeScreen(
@@ -458,6 +476,7 @@ fun ZanQyzmetiApp() {
                 ChatDialog(request = request, user = user!!, messages = chatMessages,
                     onRefresh = { ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                     onSend = { message -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
+                    onAttach = { name, mime, base64 -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages/attachment", JSONObject().put("name",name).put("mimeType",mime).put("base64",base64), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
                     onDismiss = { chatRequest = null })
             }
             selectedRequest?.let { request ->
@@ -1353,9 +1372,27 @@ private fun ChatDialog(
     messages: List<JSONObject>,
     onRefresh: () -> Unit,
     onSend: (String) -> Unit,
+    onAttach: (String,String,String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) try {
+            val mime = context.contentResolver.getType(uri)?.lowercase(Locale.ROOT) ?: "application/pdf"
+            val normalized = when (mime) { "image/jpg","image/pjpeg" -> "image/jpeg"; else -> mime }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+            if (normalized !in listOf("application/pdf","image/jpeg","image/png")) {
+                android.widget.Toast.makeText(context,"Разрешены PDF, JPG и PNG.",android.widget.Toast.LENGTH_LONG).show()
+            } else if (bytes.isEmpty() || bytes.size > 6*1024*1024) {
+                android.widget.Toast.makeText(context,"Файл пустой или больше 6 МБ.",android.widget.Toast.LENGTH_LONG).show()
+            } else {
+                onAttach(uri.lastPathSegment?.substringAfterLast('/') ?: "Вложение",normalized,Base64.encodeToString(bytes,Base64.NO_WRAP))
+            }
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(context,"Не удалось прочитать файл.",android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Чат по заказу") },
@@ -1372,10 +1409,18 @@ private fun ChatDialog(
                         Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
                             Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
+                            if (message.optString("attachment_url").startsWith("https://")) {
+                                TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
+                                    Text("Открыть файл: "+message.optString("attachment_name"))
+                                }
+                            }
                         }
                     }
                 }
                 OutlinedTextField(value = draft, onValueChange = { draft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+                OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("＋ Прикрепить файл или фото")
+                }
             }
         },
         confirmButton = {
