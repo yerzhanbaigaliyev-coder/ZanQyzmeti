@@ -183,7 +183,10 @@ fun ZanQyzmetiApp() {
                     val body = JSONObject().put("phone", phone).put("password", password)
                     if (isRegister) {
                         body.put("fullName", fullName).put("role", role)
-                        if (role == "CHAMBER") body.put("chamberName", chamberName).put("chamberRegion", chamberRegion).put("chamberEmail", chamberEmail).put("chamberPhone", phone)
+                        if (role == "CHAMBER") {
+                            body.put("chamberName", chamberName).put("chamberRegion", chamberRegion).put("chamberPhone", phone)
+                            if (chamberEmail.isNotBlank()) body.put("chamberEmail", chamberEmail)
+                        }
                     }
                     ApiClient.call(
                         "POST",
