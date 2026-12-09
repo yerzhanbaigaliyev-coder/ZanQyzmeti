@@ -122,6 +122,21 @@ private fun JSONArray?.objects(): List<JSONObject> {
     return (0 until length()).mapNotNull { index -> optJSONObject(index) }
 }
 
+private fun statusLabel(value: String): String = when (value.uppercase(Locale.ROOT)) {
+    "NEW" -> "Новая"
+    "UNDER_REVIEW" -> "На рассмотрении"
+    "RESOLVED" -> "Рассмотрена"
+    "REJECTED" -> "Отклонена"
+    "CLOSED" -> "Закрыта"
+    "OPEN" -> "Открыта"
+    "ASSIGNED" -> "Назначен юрист"
+    "COMPLETED", "CONFIRMED" -> "Завершена"
+    "ACTIVE" -> "В работе"
+    "PENDING" -> "Ожидает ответа"
+    "CANCELLED" -> "Отменена"
+    else -> value.takeIf { it.isNotBlank() } ?: "—"
+}
+
 private fun deadlineRemaining(value: String): String {
     return try {
         val deadline = java.time.Instant.parse(value)
@@ -190,6 +205,8 @@ fun ZanQyzmetiApp() {
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
     var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var complaintChat by remember { mutableStateOf<JSONObject?>(null) }
+    var complaintMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
     var gratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
     var memberships by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -248,13 +265,22 @@ fun ZanQyzmetiApp() {
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects()
                     ApiClient.call("GET", "/api/consultants/me/chamber-membership", onSuccess = { memberResponse ->
-                        memberships = memberResponse.optJSONArray("memberships").objects(); busy = false
+                        memberships = memberResponse.optJSONArray("memberships").objects()
+                        ApiClient.call("GET", "/api/consultant/complaints", onSuccess = { complaintResponse ->
+                            complaints = complaintResponse.optJSONArray("complaints").objects(); busy = false
+                        }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
             tab == "Палаты" ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects(); busy = false
                 }, onError = ::notifyError)
+            tab == "Жалобы" && current.optString("role") == "CLIENT" ->
+                ApiClient.call("GET", "/api/complaints/mine", onSuccess = { complaints = it.optJSONArray("complaints").objects(); busy = false }, onError = ::notifyError)
+            tab == "Жалобы" && current.optString("role") == "CONSULTANT" ->
+                ApiClient.call("GET", "/api/consultant/complaints", onSuccess = { complaints = it.optJSONArray("complaints").objects(); busy = false }, onError = ::notifyError)
+            tab == "Жалобы" && current.optString("role") == "CHAMBER" ->
+                ApiClient.call("GET", "/api/chamber/complaints", onSuccess = { complaints = it.optJSONArray("complaints").objects(); busy = false }, onError = ::notifyError)
             tab == "Главная" && current.optString("role") == "CHAMBER" ->
                 ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
                     complaints = it.optJSONArray("complaints").objects(); busy = false
@@ -331,7 +357,7 @@ fun ZanQyzmetiApp() {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Профиль") else listOf("Главная", "Заявки", "Палаты", "Профиль")).forEach { item ->
+                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Жалобы", "Палаты", "Профиль")).forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
                                 onClick = { tab = item; statusText = "" },
@@ -339,6 +365,7 @@ fun ZanQyzmetiApp() {
                                     Icon(when (item) {
                                         "Заявки" -> Icons.Default.Assignment
                                         "Палаты" -> Icons.Default.AccountBalance
+                                        "Жалобы" -> Icons.Default.Assignment
                                         "Профиль" -> Icons.Default.Person
                                         else -> Icons.Default.Home
                                     }, contentDescription = item)
@@ -359,6 +386,14 @@ fun ZanQyzmetiApp() {
                         )
                     }
                     when (tab) {
+                        "Жалобы" -> ComplaintsScreen(
+                            role = user!!.optString("role"), complaints = complaints,
+                            onRefresh = ::reload,
+                            onOpenChat = { item ->
+                                complaintChat = item
+                                ApiClient.call("GET", "/api/complaints/${item.optString("id")}/messages", onSuccess = { complaintMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError)
+                            }
+                        )
                         "Заявки" -> RequestsScreen(
                             user = user!!,
                             requests = requests,
@@ -514,6 +549,14 @@ fun ZanQyzmetiApp() {
                             onSuccess = { complaintRequest = null; statusText = it.optString("message"); reload() },
                             onError = ::notifyError)
                     }
+                )
+            }
+            complaintChat?.let { item ->
+                ComplaintChatDialog(
+                    complaint = item, user = user!!, messages = complaintMessages,
+                    onRefresh = { ApiClient.call("GET", "/api/complaints/${item.optString("id")}/messages", onSuccess = { complaintMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
+                    onSend = { message -> ApiClient.call("POST", "/api/complaints/${item.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { response -> response.optJSONObject("message")?.let { complaintMessages = complaintMessages + it } }, onError = ::notifyError) },
+                    onDismiss = { complaintChat = null }
                 )
             }
             chatRequest?.let { request ->
@@ -963,7 +1006,7 @@ private fun ChambersScreen(
                             Text(complaint.optString("subject"), fontWeight = FontWeight.Bold, color = Navy)
                             Text("Клиент: ${complaint.optString("client_name")}", color = Color.Gray, fontSize = 12.sp)
                             Text(complaint.optString("description"), fontSize = 13.sp)
-                            Text("Статус: ${complaint.optString("status")}", color = Blue, fontSize = 12.sp)
+                            Text("Статус: ${statusLabel(complaint.optString("status"))}", color = Blue, fontSize = 12.sp)
                             if (complaint.optString("status") == "NEW") {
                                 OutlinedButton(onClick = { onUpdateComplaint(complaint.optString("id")) }) { Text("Принять в рассмотрение") }
                             }
@@ -1060,7 +1103,7 @@ private fun ChambersScreen(
                         Text("Жалобы в этой палате", color = Navy, fontWeight = FontWeight.Bold)
                         relatedComplaints.forEach { complaint ->
                             Text(complaint.optString("subject"), fontWeight = FontWeight.Medium)
-                            Text("Статус: "+complaint.optString("status"), color = Blue, fontSize = 11.sp)
+                            Text("Статус: "+statusLabel(complaint.optString("status")), color = Blue, fontSize = 11.sp)
                             Text(complaint.optString("description"), fontSize = 12.sp)
                             if (complaint.optString("resolution").isNotBlank()) Text("Решение: "+complaint.optString("resolution"), fontSize = 12.sp)
                         }
@@ -1471,8 +1514,8 @@ private fun AgreementDialog(
                     FilterChip(selected = paymentTiming == "AFTER", onClick = { paymentTiming = "AFTER" }, label = { Text("После") })
                     FilterChip(selected = paymentTiming == "MILESTONE", onClick = { paymentTiming = "MILESTONE" }, label = { Text("Этапами") })
                 }
-                OutlinedTextField(startAt, { startAt = it }, label = { Text("Начало (ISO 8601)") }, singleLine = true)
-                OutlinedTextField(deadlineAt, { deadlineAt = it }, label = { Text("Срок окончания (ISO 8601)") }, singleLine = true)
+                OutlinedTextField(startAt, { startAt = it }, label = { Text("Дата начала") }, singleLine = true)
+                OutlinedTextField(deadlineAt, { deadlineAt = it }, label = { Text("Дата окончания") }, singleLine = true)
                 OutlinedTextField(workList, { workList = it }, label = { Text("Перечень работ — по строкам") }, minLines = 3)
                 OutlinedTextField(requirements, { requirements = it }, label = { Text("Требования клиента") }, minLines = 2)
                 OutlinedTextField(additionalTerms, { additionalTerms = it }, label = { Text("Дополнительные условия (необязательно)") }, minLines = 2)
