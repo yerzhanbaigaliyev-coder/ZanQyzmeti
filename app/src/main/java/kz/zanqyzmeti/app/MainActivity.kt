@@ -1134,18 +1134,27 @@ private fun ProfileScreen(
                         uploadStatus = "Фото пустое или исходный файл превышает 12 МБ."
                     } else {
                         uploadStatus = "Оптимизируем фотографию…"
-                        val encoded = Base64.encodeToString(compressAvatar(bytes), Base64.NO_WRAP)
-                        ApiClient.call("POST", "/api/profile/avatar",
-                            JSONObject().put("mimeType", "image/jpeg").put("base64", encoded),
-                            onSuccess = { response ->
-                                uploadStatus = response.optString("message", "Фото профиля сохранено.")
-                                val url = response.optString("url")
-                                if (url.startsWith("https://")) loadAvatarBitmap(url, response.optString("avatarPath")) { bitmap ->
-                                    (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
+                        Thread {
+                            try {
+                                val encoded = Base64.encodeToString(compressAvatar(bytes), Base64.NO_WRAP)
+                                ApiClient.call("POST", "/api/profile/avatar",
+                                    JSONObject().put("mimeType", "image/jpeg").put("base64", encoded),
+                                    onSuccess = { response ->
+                                        uploadStatus = response.optString("message", "Фото профиля сохранено.")
+                                        val path = response.optString("avatarPath")
+                                        user.put("avatar_url", path)
+                                        val url = response.optString("url")
+                                        if (url.startsWith("https://")) loadAvatarBitmap(url, path) { bitmap ->
+                                            (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
+                                        }
+                                    },
+                                    onError = { uploadStatus = it })
+                            } catch (e: Exception) {
+                                (context as? ComponentActivity)?.runOnUiThread {
+                                    uploadStatus = e.message ?: "Не удалось обработать фотографию."
                                 }
-                                user.put("avatar_url", response.optString("avatarPath"))
-                            },
-                            onError = { uploadStatus = it })
+                            }
+                        }.start()
                     }
                 }
             } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось прочитать фотографию." }
