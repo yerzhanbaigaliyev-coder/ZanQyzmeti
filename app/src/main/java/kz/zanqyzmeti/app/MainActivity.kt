@@ -1,10 +1,15 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -767,6 +773,30 @@ private fun ProfileScreen(
     var experience by remember(user) { mutableStateOf(user.optString("experience_years").takeUnless { it == "null" } ?: "0") }
     var specialties by remember(user) { mutableStateOf(user.optJSONArray("specialties")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } } ?: "") }
     var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
+    var documents by remember { mutableStateOf(emptyList<JSONObject>()) }
+    val context = LocalContext.current
+    LaunchedEffect(user.optString("id"), user.optString("chamber_id")) {
+        ApiClient.call("GET", "/api/my/documents", onSuccess = {
+            documents = it.optJSONArray("documents").objects()
+        }, onError = {})
+    }
+    val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val mime = context.contentResolver.getType(uri) ?: "application/pdf"
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+                if (bytes.isNotEmpty() && bytes.size <= 6 * 1024 * 1024 && mime in listOf("application/pdf","image/jpeg","image/png")) {
+                    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    val doc = JSONObject().put("name", uri.lastPathSegment ?: "Документ").put("mimeType", mime).put("base64", encoded)
+                    ApiClient.call("POST", "/api/profile/documents", JSONObject().put("documents", JSONArray().put(doc)),
+                        onSuccess = {
+                            ApiClient.call("GET", "/api/my/documents", onSuccess = { documents = it.optJSONArray("documents").objects() }, onError = {})
+                        }, onError = {})
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -807,6 +837,30 @@ private fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Сохранить и отправить на проверку") }
                 Text("После изменения профиля статус проверки сбрасывается до повторного подтверждения.", color = Color.Gray, fontSize = 11.sp)
+            }
+        }
+        item {
+            Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold)
+            Text("Добавляйте подтверждающие документы в PDF, JPG или PNG (до 6 МБ каждый). Документы профиля доступны другим участникам приложения.", color = Color.Gray, fontSize = 11.sp)
+            Button(onClick = { documentPicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) }, modifier = Modifier.fillMaxWidth()) {
+                Text("＋ Прикрепить документ")
+            }
+            if (documents.isEmpty()) Text("Документы пока не прикреплены.", color = Color.Gray, fontSize = 12.sp)
+            documents.forEach { doc ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(doc.optString("document_name"), color = Navy, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(doc.optString("mime_type"), color = Color.Gray, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = {
+                            ApiClient.call("GET", "/api/profile-documents/" + doc.optString("id") + "/url", onSuccess = { response ->
+                                val url = response.optString("url")
+                                if (url.startsWith("https://")) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }, onError = {})
+                        }) { Text("Открыть") }
+                    }
+                }
             }
         }
         item {
