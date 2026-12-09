@@ -116,6 +116,8 @@ fun ZanQyzmetiApp() {
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
     var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var memberships by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
     var offers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
@@ -140,8 +142,18 @@ fun ZanQyzmetiApp() {
                     busy = false
                 }, onError = ::notifyError)
             tab == "Палаты" && current.optString("role") == "CHAMBER" ->
-                ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
-                    complaints = it.optJSONArray("complaints").objects(); busy = false
+                ApiClient.call("GET", "/api/chamber/memberships", onSuccess = { membershipResponse ->
+                    memberships = membershipResponse.optJSONArray("memberships").objects()
+                    ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
+                        complaints = it.optJSONArray("complaints").objects(); busy = false
+                    }, onError = ::notifyError)
+                }, onError = ::notifyError)
+            tab == "Палаты" && current.optString("role") == "CONSULTANT" ->
+                ApiClient.call("GET", "/api/chambers", onSuccess = {
+                    chambers = it.optJSONArray("chambers").objects()
+                    ApiClient.call("GET", "/api/consultants/me/chamber-membership", onSuccess = { memberResponse ->
+                        memberships = memberResponse.optJSONArray("memberships").objects(); busy = false
+                    }, onError = ::notifyError)
                 }, onError = ::notifyError)
             tab == "Палаты" ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
@@ -265,7 +277,34 @@ fun ZanQyzmetiApp() {
                             user = user!!,
                             chambers = chambers,
                             complaints = complaints,
+                            memberships = memberships,
+                            consultantDirectory = consultantDirectory,
                             onRefresh = ::reload,
+                            onSearchConsultants = { query ->
+                                if (query.trim().length >= 2) ApiClient.call("GET", "/api/chamber/consultants?q=" + java.net.URLEncoder.encode(query.trim(), "UTF-8"), onSuccess = {
+                                    consultantDirectory = it.optJSONArray("consultants").objects()
+                                }, onError = ::notifyError)
+                            },
+                            onInvite = { consultantId ->
+                                ApiClient.call("POST", "/api/chamber/memberships/invite", JSONObject().put("consultantId", consultantId),
+                                    onSuccess = { statusText = it.optString("message"); consultantDirectory = emptyList(); reload() },
+                                    onError = ::notifyError)
+                            },
+                            onMembershipDecision = { id, decision ->
+                                ApiClient.call("PATCH", "/api/chamber/memberships/$id", JSONObject().put("decision", decision),
+                                    onSuccess = { statusText = it.optString("message"); reload() },
+                                    onError = ::notifyError)
+                            },
+                            onApplyMembership = { chamberId ->
+                                ApiClient.call("POST", "/api/consultants/me/chamber-request", JSONObject().put("chamberId", chamberId),
+                                    onSuccess = { statusText = it.optString("message"); reload() },
+                                    onError = ::notifyError)
+                            },
+                            onAcceptInvitation = { id, accept ->
+                                ApiClient.call("PATCH", "/api/consultants/me/chamber-invitations/$id", JSONObject().put("accept", accept),
+                                    onSuccess = { statusText = it.optString("message"); reload() },
+                                    onError = ::notifyError)
+                            },
                             onUpdateComplaint = { id ->
                                 val body = JSONObject().put("status", "UNDER_REVIEW")
                                 ApiClient.call("PATCH", "/api/chamber/complaints/$id", body,
