@@ -1145,6 +1145,11 @@ private fun ChambersScreen(
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
+                            val score = if (chamber.isNull("chamber_rating")) null else chamber.optDouble("chamber_rating")
+                            val stars = if (score == null) 0 else ((score / 2.0) + 0.5).toInt().coerceIn(0,5)
+                            Text(if (score == null) "Рейтинг: пока нет данных" else String.format(Locale.US, "Рейтинг: %.1f/10", score) + "  " + "★".repeat(stars) + "☆".repeat(5-stars),
+                                color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Решено жалоб: "+chamber.optInt("resolved_complaints")+" из "+chamber.optInt("closed_complaints"), color = Color.Gray, fontSize = 11.sp)
                             when (current?.optString("status")) {
                                 "REQUESTED" -> Text("Заявка уже направлена", color = Blue)
                                 "ACTIVE" -> Text("Вы состоите в этой палате", color = Blue)
