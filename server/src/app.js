@@ -1603,7 +1603,12 @@ app.get('/api/profiles/:id/reputation', requireAuth, asyncRoute(async (req, res)
   const [reviews, summary, complaintSummary, gratitudes, gratitudeSummary] = await Promise.all([
     pool.query(`SELECT r.rating, r.comment, r.created_at, u.full_name AS reviewer_name, u.role AS reviewer_role
       FROM service_reviews r JOIN users u ON u.id = r.reviewer_id WHERE r.subject_id = $1 ORDER BY r.created_at DESC LIMIT 100`, [req.params.id]),
-    pool.query('SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating),2),0) AS average FROM service_reviews WHERE subject_id = $1', [req.params.id]),
+    pool.query(`SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating),2),0) AS average,
+      COALESCE(ROUND(AVG(quality_score),2),0) AS quality_average,
+      COALESCE(ROUND(AVG(deadline_score),2),0) AS deadline_average,
+      COALESCE(ROUND(AVG(communication_score),2),0) AS communication_average,
+      COALESCE(ROUND(AVG(result_score),2),0) AS result_average
+      FROM service_reviews WHERE subject_id = $1`, [req.params.id]),
     pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE respondent_consultant_id = $1", [req.params.id]),
     pool.query(`SELECT g.message,g.created_at,u.full_name AS client_name
       FROM service_gratitudes g JOIN users u ON u.id=g.client_id
