@@ -256,7 +256,7 @@ fun ZanQyzmetiApp() {
         val current = user ?: return
         busy = true
         when {
-            tab == "Юристы" && current.optString("role") == "CLIENT" ->
+            tab == "Юристы" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
             tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
@@ -384,7 +384,7 @@ fun ZanQyzmetiApp() {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Юристы", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Жалобы", "Палаты", "Профиль")).forEach { item ->
+                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Юристы", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Юристы", "Жалобы", "Палаты", "Профиль")).forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
                                 onClick = { tab = item; statusText = "" },
@@ -491,8 +491,26 @@ fun ZanQyzmetiApp() {
                             onSaveConsultant = { body ->
                                 busy = true
                                 ApiClient.call("PUT", "/api/consultants/me", body,
-                                    onSuccess = { statusText = it.optString("message"); busy = false },
+                                    onSuccess = { response ->
+                                        response.optJSONObject("profile")?.let { profile ->
+                                            user!!.put("office_address", profile.optString("office_address"))
+                                            user!!.put("service_id_number", profile.optString("service_id_number"))
+                                            user!!.put("public_status", profile.optString("public_status"))
+                                        }
+                                        statusText = response.optString("message"); busy = false
+                                    },
                                     onError = ::notifyError)
+                            },
+                            onUploadMembershipCertificate = { body ->
+                                ApiClient.call("POST", "/api/consultants/me/membership-certificate", body,
+                                    onSuccess = { response ->
+                                        response.optJSONObject("document")?.let { doc ->
+                                            user!!.put("membership_certificate_document_id", doc.optString("id"))
+                                        }
+                                        user!!.put("membership_accepted_at", response.optString("membershipAcceptedAt"))
+                                        ApiClient.call("GET", "/api/my/documents", onSuccess = { }, onError = {})
+                                        statusText = response.optString("message")
+                                    }, onError = ::notifyError)
                             },
                             onLogout = { ApiClient.token = null; user = null; requests = emptyList(); statusText = "" },
                             onDeleteDocument = { id -> ApiClient.call("DELETE", "/api/profile-documents/$id", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
@@ -1304,6 +1322,7 @@ private fun ChambersScreen(
 private fun ProfileScreen(
     user: JSONObject,
     onSaveConsultant: (JSONObject) -> Unit,
+    onUploadMembershipCertificate: (JSONObject) -> Unit,
     onLogout: () -> Unit,
     busy: Boolean,
     onDeleteDocument: (String) -> Unit,
@@ -1316,6 +1335,9 @@ private fun ProfileScreen(
     var experience by remember(user) { mutableStateOf(user.optString("experience_years").takeUnless { it == "null" } ?: "0") }
     var specialties by remember(user) { mutableStateOf(user.optJSONArray("specialties")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } } ?: "") }
     var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
+    var officeAddress by remember(user) { mutableStateOf(user.optString("office_address").takeUnless { it == "null" } ?: "") }
+    var serviceIdNumber by remember(user) { mutableStateOf(user.optString("service_id_number").takeUnless { it == "null" } ?: "") }
+    var publicStatus by remember(user) { mutableStateOf(user.optString("public_status").takeUnless { it == "null" }?.takeIf { it in listOf("AVAILABLE","BUSY","UNAVAILABLE") } ?: "AVAILABLE") }
     var documents by remember { mutableStateOf(emptyList<JSONObject>()) }
     var receivedGratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
     var ownRating by remember { mutableStateOf<JSONObject?>(null) }
@@ -1374,6 +1396,19 @@ private fun ProfileScreen(
                 }
             } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось прочитать фотографию." }
         }
+    }
+    val membershipCertificatePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) try {
+            val mime = context.contentResolver.getType(uri)?.lowercase(Locale.ROOT) ?: "application/pdf"
+            val normalized = when (mime) { "image/jpg","image/pjpeg" -> "image/jpeg"; else -> mime }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+            if (normalized !in listOf("application/pdf","image/jpeg","image/png")) uploadStatus = "Выписка должна быть в PDF, JPG или PNG."
+            else if (bytes.isEmpty() || bytes.size > 6*1024*1024) uploadStatus = "Файл пустой или превышает 6 МБ."
+            else {
+                uploadStatus = "Загружаем выписку о членстве…"
+                onUploadMembershipCertificate(JSONObject().put("mimeType",normalized).put("base64",Base64.encodeToString(bytes,Base64.NO_WRAP)))
+            }
+        } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось прочитать выписку." }
     }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -1450,6 +1485,14 @@ private fun ProfileScreen(
                 OutlinedTextField(experience, { experience = it.filter(Char::isDigit) }, label = { Text("Стаж, лет") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(bio, { bio = it }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+                OutlinedTextField(officeAddress, { officeAddress = it }, label = { Text("Адрес офиса") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(serviceIdNumber, { serviceIdNumber = it }, label = { Text("Номер служебного удостоверения") }, modifier = Modifier.fillMaxWidth())
+                Text("Статус, который увидят все пользователи", color = Navy, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(selected = publicStatus == "AVAILABLE", onClick = { publicStatus = "AVAILABLE" }, label = { Text("Принимаю") })
+                    FilterChip(selected = publicStatus == "BUSY", onClick = { publicStatus = "BUSY" }, label = { Text("Занят") })
+                    FilterChip(selected = publicStatus == "UNAVAILABLE", onClick = { publicStatus = "UNAVAILABLE" }, label = { Text("Не принимаю") })
+                }
                 Button(
                     onClick = {
                         val array = JSONArray()
@@ -1460,12 +1503,33 @@ private fun ProfileScreen(
                             .put("experienceYears", experience.toIntOrNull() ?: 0)
                             .put("specialties", array)
                             .put("bio", bio)
+                            .put("officeAddress", officeAddress)
+                            .put("serviceIdNumber", serviceIdNumber)
+                            .put("publicStatus", publicStatus)
                         onSaveConsultant(body)
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Сохранить и отправить на проверку") }
                 Text("После изменения профиля статус проверки сбрасывается до повторного подтверждения.", color = Color.Gray, fontSize = 11.sp)
+            }
+        }
+        if (role == "CONSULTANT") {
+            item {
+                Text("Выписка о членстве в палате", color = Navy, fontWeight = FontWeight.Bold)
+                val membershipDate = user.optString("membership_accepted_at").takeIf { it.isNotBlank() && it != "null" }?.take(10)
+                Text(if (membershipDate != null) "Дата приёма в членство: $membershipDate" else "Дата приёма появится после подтверждения членства палатой.", color = Color.Gray, fontSize = 12.sp)
+                val certificateId = user.optString("membership_certificate_document_id")
+                if (certificateId.isNotBlank() && certificateId != "null") {
+                    Text("Выписка прикреплена и отображается в публичной карточке.", color = Blue, fontSize = 12.sp)
+                } else {
+                    Text("Прикрепите выписку из палаты. Файл будет доступен всем пользователям приложения.", color = Color.Gray, fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = { membershipCertificatePicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) },
+                    enabled = user.optString("membership_status") == "ACTIVE", modifier = Modifier.fillMaxWidth()) {
+                    Text(if (certificateId.isNotBlank() && certificateId != "null") "Заменить выписку" else "Прикрепить выписку")
+                }
+                if (user.optString("membership_status") != "ACTIVE") Text("Сначала палата должна подтвердить ваше членство.", color = Red, fontSize = 11.sp)
             }
         }
         if (role == "CLIENT" || role == "CONSULTANT") {
@@ -1641,7 +1705,7 @@ private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Юристы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Все активные специалисты приложения", color = Color.Gray, fontSize = 12.sp)
+                Text("Публичные карточки специалистов приложения", color = Color.Gray, fontSize = 12.sp)
             }
             IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
         }
@@ -1655,7 +1719,10 @@ private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: 
 @Composable
 private fun ConsultantDirectoryCard(consultant: JSONObject) {
     var avatar by remember(consultant.optString("id")) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var expanded by remember(consultant.optString("id")) { mutableStateOf(false) }
+    var docs by remember(consultant.optString("id")) { mutableStateOf(emptyList<JSONObject>()) }
     val id = consultant.optString("id")
+    val context = LocalContext.current
     LaunchedEffect(id, consultant.optString("avatar_url")) {
         if (consultant.optString("avatar_url").isNotBlank() && consultant.optString("avatar_url") != "null") {
             ApiClient.call("GET", "/api/profiles/$id/avatar/url", onSuccess = { response ->
@@ -1666,18 +1733,66 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
     }
     val rating = consultant.optDouble("average_rating", 0.0)
     val stars = ((rating / 2.0) + 0.5).toInt().coerceIn(0,5)
+    val status = when (consultant.optString("public_status")) {
+        "BUSY" -> "Занят"
+        "UNAVAILABLE" -> "Временно не принимает"
+        else -> "Принимает обращения"
+    }
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (avatar != null) Image(bitmap = avatar!!.asImageBitmap(), contentDescription = "Фото юриста", modifier = Modifier.size(54.dp).background(Pale, RoundedCornerShape(27.dp)), contentScale = ContentScale.Crop)
-            else Box(Modifier.size(54.dp).background(Pale, RoundedCornerShape(27.dp)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Person, contentDescription = null, tint = Blue, modifier = Modifier.size(30.dp))
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (avatar != null) Image(bitmap = avatar!!.asImageBitmap(), contentDescription = "Фото юриста", modifier = Modifier.size(58.dp).background(Pale, RoundedCornerShape(29.dp)), contentScale = ContentScale.Crop)
+                else Box(Modifier.size(58.dp).background(Pale, RoundedCornerShape(29.dp)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = Blue, modifier = Modifier.size(30.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(status, color = if (consultant.optString("public_status") == "UNAVAILABLE") Red else Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    val region = consultant.optString("region")
+                    if (region.isNotBlank() && region != "null") Text(region, color = Color.Gray, fontSize = 11.sp)
+                    Text(String.format(Locale.US, "%.1f/10", rating) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Оценок: ${consultant.optInt("review_count")}", color = Color.Gray, fontSize = 10.sp)
+                }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                val region = consultant.optString("region")
-                if (region.isNotBlank() && region != "null") Text(region, color = Color.Gray, fontSize = 11.sp)
-                Text(String.format(Locale.US, "%.1f/10", rating) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("Оценок: ${consultant.optInt("review_count")}", color = Color.Gray, fontSize = 10.sp)
+            OutlinedButton(onClick = {
+                expanded = !expanded
+                if (expanded && docs.isEmpty()) ApiClient.call("GET", "/api/profiles/$id/documents", onSuccess = {
+                    docs = it.optJSONArray("documents").objects()
+                }, onError = {})
+            }, modifier = Modifier.fillMaxWidth()) { Text(if (expanded) "Скрыть карточку" else "Полная карточка юриста") }
+            if (expanded) {
+                Divider()
+                Text("Контактная информация", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("ФИО: ${consultant.optString("full_name")}", fontSize = 12.sp)
+                Text("Мобильный телефон: ${consultant.optString("phone").ifBlank { "не указан" }}", fontSize = 12.sp)
+                Text("Адрес офиса: ${consultant.optString("office_address").ifBlank { "не указан" }}", fontSize = 12.sp)
+                Text("Номер служебного удостоверения: ${consultant.optString("service_id_number").ifBlank { "не указан" }}", fontSize = 12.sp)
+                Text("Регистрационный номер: ${consultant.optString("registration_number").ifBlank { "—" }}", fontSize = 12.sp)
+                Text("Палата: ${consultant.optString("chamber_name").ifBlank { "не состоит / не указана" }}", fontSize = 12.sp)
+                val memberDate = consultant.optString("membership_accepted_at").takeIf { it.isNotBlank() && it != "null" }?.take(10)
+                Text("Дата приёма в членство: ${memberDate ?: "не подтверждена"}", fontSize = 12.sp)
+                Text("Стаж: ${consultant.optInt("experience_years")} лет", fontSize = 12.sp)
+                val specialties = consultant.optJSONArray("specialties")
+                if (specialties != null && specialties.length() > 0) {
+                    Text("Специализация: " + (0 until specialties.length()).joinToString(", ") { specialties.optString(it) }, fontSize = 12.sp)
+                }
+                if (consultant.optString("bio").isNotBlank()) Text("О себе: ${consultant.optString("bio")}", fontSize = 12.sp)
+                Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                if (docs.isEmpty()) Text("Публичные документы пока не прикреплены.", color = Color.Gray, fontSize = 11.sp)
+                docs.forEach { doc ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(doc.optString("document_name"), fontSize = 11.sp, color = if (doc.optBoolean("is_membership_certificate")) Blue else Color.DarkGray)
+                            if (doc.optBoolean("is_membership_certificate")) Text("Выписка о членстве", color = Blue, fontSize = 10.sp)
+                        }
+                        TextButton(onClick = {
+                            ApiClient.call("GET", "/api/profile-documents/${doc.optString("id")}/url", onSuccess = { response ->
+                                val url = response.optString("url")
+                                if (url.startsWith("https://")) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }, onError = {})
+                        }) { Text("Открыть") }
+                    }
+                }
             }
         }
     }
