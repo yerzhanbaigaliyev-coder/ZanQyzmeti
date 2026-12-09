@@ -866,6 +866,25 @@ private fun ChambersScreen(
     val isChamber = role == "CHAMBER"
     val isConsultant = role == "CONSULTANT"
     var search by remember { mutableStateOf("") }
+    var selectedConsultant by remember { mutableStateOf<JSONObject?>(null) }
+    var consultantProfileInfo by remember { mutableStateOf<JSONObject?>(null) }
+    var consultantProfileDocs by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var consultantProfileLoading by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    fun openConsultantProfile(consultant: JSONObject) {
+        selectedConsultant = consultant
+        consultantProfileInfo = null
+        consultantProfileDocs = emptyList()
+        consultantProfileLoading = true
+        val id = consultant.optString("consultant_id").ifBlank { consultant.optString("id") }
+        ApiClient.call("GET", "/api/profiles/$id/reputation", onSuccess = {
+            consultantProfileInfo = it
+            consultantProfileLoading = false
+        }, onError = { consultantProfileLoading = false })
+        ApiClient.call("GET", "/api/profiles/$id/documents", onSuccess = {
+            consultantProfileDocs = it.optJSONArray("documents").objects()
+        }, onError = {})
+    }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -896,9 +915,10 @@ private fun ChambersScreen(
                     items(consultantDirectory, key = { it.optString("id") }) { consultant ->
                         Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                             Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
-                                Text("Телефон: ${consultant.optString("phone")}", color = Color.Gray, fontSize = 12.sp)
-                                Text("Регион: ${consultant.optString("region", "не указан")} · Стаж: ${consultant.optInt("experience_years")} лет", fontSize = 12.sp)
+                                TextButton(onClick = { openConsultantProfile(consultant) }, contentPadding = PaddingValues(0.dp)) {
+                                    Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                                }
+                                Text("Найденный консультант · нажмите на ФИО для просмотра профиля", color = Color.Gray, fontSize = 11.sp)
                                 OutlinedButton(onClick = { onInvite(consultant.optString("id")) }) { Text("Пригласить в палату") }
                             }
                         }
@@ -909,11 +929,11 @@ private fun ChambersScreen(
                 items(memberships, key = { it.optString("id") }) { membership ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                            Text(membership.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
-                            Text("Телефон: ${membership.optString("phone")}", color = Color.Gray, fontSize = 12.sp)
-                            Text("Стаж: ${membership.optInt("experience_years")} лет · Регион: ${membership.optString("region", "не указан")}", fontSize = 12.sp)
-                            Text("Статус: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
-                            OutlinedButton(onClick = { onViewConsultantDocuments(membership.optString("consultant_id"), "Документы консультанта") }) { Text("Документы консультанта") }
+                            TextButton(onClick = { openConsultantProfile(membership) }, contentPadding = PaddingValues(0.dp)) {
+                                Text(membership.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                            }
+                            Text("Статус членства: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
+                            OutlinedButton(onClick = { openConsultantProfile(membership) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть профиль юриста") }
                             if (membership.optString("status") == "REQUESTED") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = { onMembershipDecision(membership.optString("id"), "ACCEPT") }) { Text("Принять") }
@@ -1001,6 +1021,72 @@ private fun ChambersScreen(
                 if (chambers.isEmpty()) item { Text("Палаты пока не зарегистрированы.", color = Color.Gray) }
             }
         }
+    }
+    selectedConsultant?.let { consultant ->
+        val consultantId = consultant.optString("consultant_id").ifBlank { consultant.optString("id") }
+        val details = consultantProfileInfo
+        val profile = details?.optJSONObject("profile")
+        val rating = details?.optJSONObject("rating")
+        val reviews = details?.optJSONArray("reviews").objects()
+        val thanks = details?.optJSONArray("gratitudes").objects()
+        val relatedComplaints = complaints.filter { it.optString("respondent_consultant_id") == consultantId }
+        AlertDialog(
+            onDismissRequest = { selectedConsultant = null; consultantProfileInfo = null },
+            title = { Text("Профиль юриста", color = Navy) },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    if (consultantProfileLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Телефон: "+consultant.optString("phone","не указан"))
+                    Text("Регион: "+consultant.optString("region","не указан"))
+                    Text("Регистрационный номер: "+consultant.optString("registration_number","не указан"))
+                    Text("Стаж: "+consultant.optInt("experience_years").toString()+" лет")
+                    val specialties = consultant.optJSONArray("specialties")
+                    Text("Специализация: "+(specialties?.let { a -> (0 until a.length()).joinToString(", ") { a.optString(it) } } ?: "не указана"))
+                    Text("Членство в палате: "+consultant.optString("status",consultant.optString("membership_status","не указано")))
+                    if (profile != null) Text("Статус профиля: "+profile.optString("status","активен"))
+                    Divider()
+                    Text("Рейтинг и отзывы", color = Navy, fontWeight = FontWeight.Bold)
+                    Text("Средняя оценка: "+(rating?.optString("average") ?: "нет оценок")+" · отзывов: "+(rating?.optInt("count") ?: 0))
+                    Text("Жалоб, зарегистрированных палатой: "+(details?.optInt("complaint_count") ?: relatedComplaints.size))
+                    Text("Благодарностей: "+(details?.optInt("gratitude_count") ?: thanks.size))
+                    reviews.forEach { review ->
+                        Text("Оценка: "+review.optInt("rating")+" / 5 · "+review.optString("reviewer_name"), color = Blue, fontSize = 12.sp)
+                        if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), fontSize = 12.sp)
+                    }
+                    if (relatedComplaints.isNotEmpty()) {
+                        Divider()
+                        Text("Жалобы в этой палате", color = Navy, fontWeight = FontWeight.Bold)
+                        relatedComplaints.forEach { complaint ->
+                            Text(complaint.optString("subject"), fontWeight = FontWeight.Medium)
+                            Text("Статус: "+complaint.optString("status"), color = Blue, fontSize = 11.sp)
+                            Text(complaint.optString("description"), fontSize = 12.sp)
+                            if (complaint.optString("resolution").isNotBlank()) Text("Решение: "+complaint.optString("resolution"), fontSize = 12.sp)
+                        }
+                    }
+                    if (thanks.isNotEmpty()) {
+                        Divider()
+                        Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
+                        thanks.forEach { Text("«"+it.optString("message")+"»", fontSize = 12.sp) }
+                    }
+                    Divider()
+                    Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold)
+                    if (consultantProfileDocs.isEmpty()) Text("Открытых документов нет.", color = Color.Gray, fontSize = 12.sp)
+                    consultantProfileDocs.forEach { doc ->
+                        TextButton(onClick = {
+                            ApiClient.call("GET", "/api/profile-documents/"+doc.optString("id")+"/url", onSuccess = { response ->
+                                val url = response.optString("url")
+                                if (url.startsWith("https://")) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }, onError = {})
+                        }, contentPadding = PaddingValues(0.dp)) {
+                            Text("Открыть: "+doc.optString("document_name"))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedConsultant = null; consultantProfileInfo = null }) { Text("Закрыть") } }
+        )
     }
 }
 @Composable
