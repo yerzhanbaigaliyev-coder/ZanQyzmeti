@@ -279,12 +279,23 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
     );
     const row = found.rows[0];
     if (!row || !['REQUESTED','INVITED'].includes(row.status)) return null;
+    if (decision === 'ACCEPT') {
+      const current = await client.query(
+        "SELECT chamber_id FROM consultant_profiles WHERE user_id = $1 AND membership_status = 'ACTIVE' AND chamber_id IS DISTINCT FROM $2",
+        [row.consultant_id, req.user.chamber_id]
+      );
+      if (current.rows[0]) return { error: 'ALREADY_MEMBER' };
+    }
     const next = decision === 'ACCEPT' ? 'ACTIVE' : 'REJECTED';
     await client.query(
       'UPDATE chamber_memberships SET status = $2, decision_note = NULLIF($3, \'\'), decided_by = $4, updated_at = NOW() WHERE id = $1',
       [row.id, next, note, req.user.id]
     );
     if (decision === 'ACCEPT') {
+      await client.query(
+        "UPDATE chamber_memberships SET status = 'REJECTED', decision_note = 'Consultant joined another chamber', decided_by = $3, updated_at = NOW() WHERE consultant_id = $1 AND chamber_id <> $2 AND status IN ('REQUESTED','INVITED')",
+        [row.consultant_id, req.user.chamber_id, req.user.id]
+      );
       await client.query(
         "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1",
         [row.consultant_id, req.user.chamber_id]
@@ -297,6 +308,7 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
     }
     return { id: row.id, consultantId: row.consultant_id, status: next };
   });
+  if (result?.error === 'ALREADY_MEMBER') return res.status(409).json({ error: 'ALREADY_MEMBER', message: 'Консультант уже состоит в другой палате.' });
   if (!result) return res.status(404).json({ error: 'MEMBERSHIP_NOT_FOUND', message: 'Ожидающая заявка или приглашение не найдены.' });
   await audit(req.user.id, 'CHAMBER_MEMBERSHIP_DECIDED', 'CHAMBER_MEMBERSHIP', result.id, { status: result.status });
   res.json({ membership: result, message: result.status === 'ACTIVE' ? 'Членство подтверждено палатой.' : 'Заявка отклонена.' });
@@ -312,12 +324,23 @@ app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRol
     );
     const row = found.rows[0];
     if (!row) return null;
+    if (accept) {
+      const current = await client.query(
+        "SELECT chamber_id FROM consultant_profiles WHERE user_id = $1 AND membership_status = 'ACTIVE' AND chamber_id IS DISTINCT FROM $2",
+        [req.user.id, row.chamber_id]
+      );
+      if (current.rows[0]) return { error: 'ALREADY_MEMBER' };
+    }
     const next = accept ? 'ACTIVE' : 'REJECTED';
     await client.query(
       'UPDATE chamber_memberships SET status = $2, decided_by = $3, updated_at = NOW() WHERE id = $1',
       [row.id, next, req.user.id]
     );
     if (accept) {
+      await client.query(
+        "UPDATE chamber_memberships SET status = 'REJECTED', decision_note = 'Consultant joined another chamber', decided_by = $2, updated_at = NOW() WHERE consultant_id = $1 AND chamber_id <> $3 AND status IN ('REQUESTED','INVITED')",
+        [req.user.id, req.user.id, row.chamber_id]
+      );
       await client.query(
         "UPDATE consultant_profiles SET chamber_id = $2, membership_status = 'ACTIVE', updated_at = NOW() WHERE user_id = $1",
         [req.user.id, row.chamber_id]
@@ -330,6 +353,7 @@ app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRol
     }
     return { id: row.id, status: next, chamberId: row.chamber_id };
   });
+  if (result?.error === 'ALREADY_MEMBER') return res.status(409).json({ error: 'ALREADY_MEMBER', message: 'У вас уже подтверждено членство в другой палате.' });
   if (!result) return res.status(404).json({ error: 'INVITATION_NOT_FOUND' });
   await audit(req.user.id, 'CONSULTANT_CHAMBER_INVITATION_DECIDED', 'CHAMBER_MEMBERSHIP', result.id, { status: result.status });
   res.json({ membership: result, message: result.status === 'ACTIVE' ? 'Приглашение принято. Членство подтверждено.' : 'Приглашение отклонено.' });
