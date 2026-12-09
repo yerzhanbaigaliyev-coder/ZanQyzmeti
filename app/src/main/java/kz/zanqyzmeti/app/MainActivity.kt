@@ -591,9 +591,9 @@ fun ZanQyzmetiApp() {
                             requests = requests,
                             onRequests = { tab = "Заявки" },
                             onCreate = { createRequest = true },
-                            onAssistant = { tab = "Помощник"; reload() },
-                            onKnowledge = { tab = "База знаний"; reload() },
-                            onConsultations = { tab = "Консультации"; reload() },
+                            onAssistant = { tab = "Помощник" },
+                            onKnowledge = { tab = "База знаний" },
+                            onConsultations = { tab = "Консультации" },
                             onRefresh = ::reload
                         )
                     }
