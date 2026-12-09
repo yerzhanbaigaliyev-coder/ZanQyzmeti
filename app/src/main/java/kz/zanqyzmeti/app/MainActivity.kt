@@ -1067,7 +1067,7 @@ private fun ProfileScreen(
                     OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/jpeg", "image/png")) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Добавить / изменить фото профиля")
                     }
-                    if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") TextButton(onClick = onDeleteAvatar, modifier = Modifier.fillMaxWidth()) { Text("Удалить фото профиля", color = Red) }
+                    if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") TextButton(onClick = { onDeleteAvatar(); avatarBitmap = null; user.put("avatar_url", JSONObject.NULL); uploadStatus = "Фото профиля удалено." }, modifier = Modifier.fillMaxWidth()) { Text("Удалить фото профиля", color = Red) }
                     Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
@@ -1139,7 +1139,7 @@ private fun ProfileScreen(
                                 if (url.startsWith("https://")) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                             }, onError = {})
                         }) { Text("Открыть") }
-                        TextButton(onClick = { onDeleteDocument(doc.optString("id")) }) { Text("Удалить", color = Red) }
+                        TextButton(onClick = { onDeleteDocument(doc.optString("id")); documents = documents.filterNot { it.optString("id") == doc.optString("id") } }) { Text("Удалить", color = Red) }
                     }
                 }
             }
