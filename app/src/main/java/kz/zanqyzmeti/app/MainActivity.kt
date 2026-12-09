@@ -135,6 +135,49 @@ private fun deadlineRemaining(value: String): String {
     } catch (_: Exception) { "Срок: $value" }
 }
 
+
+private object AvatarImageCache {
+    private val images = mutableMapOf<String, android.graphics.Bitmap>()
+    @Synchronized fun get(key: String): android.graphics.Bitmap? = images[key]
+    @Synchronized fun put(key: String, bitmap: android.graphics.Bitmap) { images[key] = bitmap }
+}
+private fun compressAvatar(source: ByteArray): ByteArray {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > 1200 || bounds.outHeight / sample > 1200) sample *= 2
+    val decoded = BitmapFactory.decodeByteArray(source, 0, source.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: throw IllegalArgumentException("Не удалось обработать фотографию.")
+    val scale = minOf(1f, 720f / maxOf(decoded.width, decoded.height))
+    val scaled = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(decoded,
+        (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true) else decoded
+    val output = java.io.ByteArrayOutputStream()
+    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 78, output)
+    if (scaled !== decoded) scaled.recycle()
+    decoded.recycle()
+    return output.toByteArray()
+}
+private fun loadAvatarBitmap(url: String, onLoaded: (android.graphics.Bitmap) -> Unit) {
+    AvatarImageCache.get(url)?.let { onLoaded(it); return }
+    Thread {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000; readTimeout = 15000; setRequestProperty("Accept", "image/*"); useCaches = true
+            }
+            val bytes = connection.inputStream.use { it.readBytes() }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > 640 || bounds.outHeight / sample > 640) sample *= 2
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@Thread
+            AvatarImageCache.put(url, bitmap)
+            onLoaded(bitmap)
+        } catch (_: Exception) {
+        } finally { connection?.disconnect() }
+    }.start()
+}
+
 private fun JSONObject.money(field: String): String {
     val value = optString(field, "")
     return if (value.isBlank() || value == "null") "—" else "$value ₸"
@@ -985,21 +1028,19 @@ private fun ProfileScreen(
                     uploadStatus = "Для фотографии выберите JPG или PNG."
                 } else {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
-                    if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) {
-                        uploadStatus = "Фото пустое или превышает 4 МБ."
+                    if (bytes.isEmpty() || bytes.size > 12 * 1024 * 1024) {
+                        uploadStatus = "Фото пустое или исходный файл превышает 12 МБ."
                     } else {
-                        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        uploadStatus = "Оптимизируем фотографию…"
+                        val encoded = Base64.encodeToString(compressAvatar(bytes), Base64.NO_WRAP)
                         ApiClient.call("POST", "/api/profile/avatar",
-                            JSONObject().put("mimeType", mime).put("base64", encoded),
+                            JSONObject().put("mimeType", "image/jpeg").put("base64", encoded),
                             onSuccess = { response ->
                                 uploadStatus = response.optString("message", "Фото профиля сохранено.")
                                 val url = response.optString("url")
-                                if (url.startsWith("https://")) Thread {
-                                    try {
-                                        val bitmap = URL(url).openStream().use { BitmapFactory.decodeStream(it) }
-                                        (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
-                                    } catch (_: Exception) { }
-                                }.start()
+                                if (url.startsWith("https://")) loadAvatarBitmap(url) { bitmap ->
+                                    (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
+                                }
                                 user.put("avatar_url", response.optString("avatarPath"))
                             },
                             onError = { uploadStatus = it })
@@ -1040,12 +1081,9 @@ private fun ProfileScreen(
         if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") {
             ApiClient.call("GET", "/api/profile/avatar/url", onSuccess = { response ->
                 val url = response.optString("url")
-                if (url.startsWith("https://")) Thread {
-                    try {
-                        val bitmap = URL(url).openStream().use { BitmapFactory.decodeStream(it) }
-                        (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
-                    } catch (_: Exception) { }
-                }.start()
+                if (url.startsWith("https://")) loadAvatarBitmap(url) { bitmap ->
+                    (context as? ComponentActivity)?.runOnUiThread { avatarBitmap = bitmap }
+                }
             }, onError = {})
         }
     }
