@@ -36,6 +36,22 @@ async function ensureMembershipSchema() {
   `);
 }
 
+async function ensureComplaintChatSchema() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS complaint_messages (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      complaint_id UUID NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+      sender_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 5000),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_complaint_messages_complaint_created
+    ON complaint_messages(complaint_id, created_at)
+  `);
+}
+
 async function bootstrapAdmin() {
   const fullName = process.env.ADMIN_FULL_NAME?.trim();
   const phone = process.env.ADMIN_PHONE?.trim();
@@ -69,6 +85,7 @@ async function bootstrapAdmin() {
 }
 
 await ensureMembershipSchema();
+await ensureComplaintChatSchema();
 await bootstrapAdmin();
 
 const server = app.listen(config.port, '0.0.0.0', () => {
