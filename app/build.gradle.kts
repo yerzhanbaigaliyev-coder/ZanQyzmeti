@@ -12,13 +12,24 @@ android {
         applicationId = "kz.zanqyzmeti.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+
+        val configuredApi = project.findProperty("API_BASE_URL")?.toString()?.takeIf { it.isNotBlank() }
+            ?: System.getenv("API_BASE_URL")?.takeIf { it.isNotBlank() }
+            ?: "http://10.0.2.2:8080"
+        val apiUrl = configuredApi.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "API_BASE_URL", "\"$apiUrl\"")
+        manifestPlaceholders["usesCleartextTraffic"] = "false"
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
+        }
         release {
             isMinifyEnabled = false
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
         }
     }
 
@@ -33,6 +44,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

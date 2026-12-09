@@ -1,24 +1,40 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
 
 private val Navy = Color(0xFF17365D)
 private val Blue = Color(0xFF2874B2)
@@ -32,191 +48,732 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Small HTTP client for the first MVP. Tokens are deliberately kept in memory,
+ * not in plain-text preferences. The user signs in again after restarting the app.
+ */
+private object ApiClient {
+    @Volatile var token: String? = null
+    private val executor = Executors.newFixedThreadPool(3)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun call(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        onSuccess: (JSONObject) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        executor.execute {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(BuildConfig.API_BASE_URL.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = 12000
+                    readTimeout = 15000
+                    setRequestProperty("Accept", "application/json")
+                    token?.let { setRequestProperty("Authorization", "Bearer $it") }
+                    if (body != null) {
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+                    }
+                }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val json = if (text.isBlank()) JSONObject() else JSONObject(text)
+                if (code !in 200..299) {
+                    throw IllegalStateException(json.optString("message").ifBlank { "Ошибка сервера: HTTP $code" })
+                }
+                mainHandler.post { onSuccess(json) }
+            } catch (error: Exception) {
+                val message = error.message ?: "Не удалось связаться с сервером."
+                mainHandler.post { onError(message) }
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
+}
+
+private fun JSONArray?.objects(): List<JSONObject> {
+    if (this == null) return emptyList()
+    return (0 until length()).mapNotNull { index -> optJSONObject(index) }
+}
+
+private fun JSONObject.money(field: String): String {
+    val value = optString(field, "")
+    return if (value.isBlank() || value == "null") "—" else "$value ₸"
+}
+
 @Composable
 fun ZanQyzmetiApp() {
+    var user by remember { mutableStateOf<JSONObject?>(null) }
     var tab by remember { mutableStateOf("Главная") }
-    var role by remember { mutableStateOf("Клиент") }
+    var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var offers by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var createRequest by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    fun notifyError(message: String) {
+        busy = false
+        statusText = message
+    }
+
+    fun reload() {
+        val current = user ?: return
+        busy = true
+        when {
+            tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
+                ApiClient.call("GET", "/api/requests", onSuccess = {
+                    requests = it.optJSONArray("requests").objects()
+                    statusText = it.optString("notice", "")
+                    busy = false
+                }, onError = ::notifyError)
+            tab == "Палаты" && current.optString("role") == "CHAMBER" ->
+                ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
+                    complaints = it.optJSONArray("complaints").objects(); busy = false
+                }, onError = ::notifyError)
+            tab == "Палаты" ->
+                ApiClient.call("GET", "/api/chambers", onSuccess = {
+                    chambers = it.optJSONArray("chambers").objects(); busy = false
+                }, onError = ::notifyError)
+            tab == "Главная" && current.optString("role") == "CHAMBER" ->
+                ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
+                    complaints = it.optJSONArray("complaints").objects(); busy = false
+                }, onError = ::notifyError)
+            tab == "Главная" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
+                ApiClient.call("GET", "/api/requests", onSuccess = {
+                    requests = it.optJSONArray("requests").objects()
+                    statusText = it.optString("notice", "")
+                    busy = false
+                }, onError = ::notifyError)
+            else -> busy = false
+        }
+    }
+
+    fun loadProposals(request: JSONObject) {
+        val id = request.optString("id")
+        if (id.isBlank()) return
+        ApiClient.call("GET", "/api/requests/$id/proposals", onSuccess = {
+            offers = it.optJSONArray("proposals").objects()
+            selectedRequest = request
+        }, onError = ::notifyError)
+    }
+
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Navy,
-            secondary = Blue,
-            background = Pale,
-            surface = Color.White
-        )
+        colorScheme = lightColorScheme(primary = Navy, secondary = Blue, background = Pale, surface = Color.White)
     ) {
-        Scaffold(
-            containerColor = Pale,
-            bottomBar = {
-                NavigationBar(containerColor = Color.White) {
-                    listOf("Главная", "Заявки", "Палаты", "Профиль").forEach { item ->
-                        NavigationBarItem(
-                            selected = tab == item,
-                            onClick = { tab = item },
-                            icon = {
-                                Icon(
-                                    when (item) {
+        if (user == null) {
+            AuthScreen(
+                busy = busy,
+                status = statusText,
+                onAuth = { isRegister, fullName, phone, password, role ->
+                    busy = true
+                    statusText = ""
+                    val body = JSONObject().put("phone", phone).put("password", password)
+                    if (isRegister) body.put("fullName", fullName).put("role", role)
+                    ApiClient.call(
+                        "POST",
+                        if (isRegister) "/api/auth/register" else "/api/auth/login",
+                        body,
+                        onSuccess = { response ->
+                            ApiClient.token = response.optString("token")
+                            ApiClient.call("GET", "/api/auth/me", onSuccess = { me ->
+                                user = me.optJSONObject("user")
+                                tab = "Главная"
+                                statusText = response.optString("message", "Вы вошли в приложение.")
+                                busy = false
+                            }, onError = ::notifyError)
+                        },
+                        onError = ::notifyError
+                    )
+                }
+            )
+        } else {
+            LaunchedEffect(tab, user?.optString("role")) { reload() }
+            Scaffold(
+                containerColor = Pale,
+                topBar = {
+                    Row(
+                        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            Text("Маркетплейс юридических услуг", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                        }
+                        Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = Color.White) {
+                        listOf("Главная", "Заявки", "Палаты", "Профиль").forEach { item ->
+                            NavigationBarItem(
+                                selected = tab == item,
+                                onClick = { tab = item; statusText = "" },
+                                icon = {
+                                    Icon(when (item) {
                                         "Заявки" -> Icons.Default.Assignment
                                         "Палаты" -> Icons.Default.AccountBalance
                                         "Профиль" -> Icons.Default.Person
                                         else -> Icons.Default.Home
-                                    },
-                                    contentDescription = item
-                                )
+                                    }, contentDescription = item)
+                                },
+                                label = { Text(item) }
+                            )
+                        }
+                    }
+                }
+            ) { padding ->
+                Column(Modifier.padding(padding).fillMaxSize()) {
+                    if (statusText.isNotBlank()) {
+                        Text(
+                            statusText,
+                            color = Red,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            fontSize = 12.sp
+                        )
+                    }
+                    when (tab) {
+                        "Заявки" -> RequestsScreen(
+                            user = user!!,
+                            requests = requests,
+                            onRefresh = ::reload,
+                            onCreate = { createRequest = true },
+                            onPropose = { proposalRequest = it },
+                            onOffers = ::loadProposals,
+                            onComplaint = { complaintRequest = it },
+                            busy = busy
+                        )
+                        "Палаты" -> ChambersScreen(
+                            user = user!!,
+                            chambers = chambers,
+                            complaints = complaints,
+                            onRefresh = ::reload,
+                            onUpdateComplaint = { id ->
+                                val body = JSONObject().put("status", "UNDER_REVIEW")
+                                ApiClient.call("PATCH", "/api/chamber/complaints/$id", body,
+                                    onSuccess = { statusText = "Жалоба принята в рассмотрение."; reload() },
+                                    onError = ::notifyError)
+                            }
+                        )
+                        "Профиль" -> ProfileScreen(
+                            user = user!!,
+                            onSaveConsultant = { body ->
+                                busy = true
+                                ApiClient.call("PUT", "/api/consultants/me", body,
+                                    onSuccess = { statusText = it.optString("message"); busy = false },
+                                    onError = ::notifyError)
                             },
-                            label = { Text(item) }
+                            onLogout = { ApiClient.token = null; user = null; requests = emptyList(); statusText = "" },
+                            busy = busy
+                        )
+                        else -> HomeScreen(
+                            user = user!!,
+                            requests = requests,
+                            onRequests = { tab = "Заявки" },
+                            onCreate = { createRequest = true },
+                            onRefresh = ::reload
                         )
                     }
                 }
             }
-        ) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize()) {
-                Header()
-                when (tab) {
-                    "Заявки" -> RequestsScreen(role)
-                    "Палаты" -> ChambersScreen()
-                    "Профиль" -> ProfileScreen(role) { role = it }
-                    else -> HomeScreen(role) { tab = it }
-                }
+
+            if (createRequest) {
+                CreateRequestDialog(
+                    onDismiss = { createRequest = false },
+                    onSubmit = { body ->
+                        busy = true
+                        ApiClient.call("POST", "/api/requests", body,
+                            onSuccess = { createRequest = false; statusText = "Заявка опубликована."; reload() },
+                            onError = ::notifyError)
+                    }
+                )
+            }
+            proposalRequest?.let { request ->
+                ProposalDialog(
+                    request = request,
+                    onDismiss = { proposalRequest = null },
+                    onSubmit = { body ->
+                        ApiClient.call("POST", "/api/requests/${request.optString("id")}/proposals", body,
+                            onSuccess = { proposalRequest = null; statusText = "Отклик отправлен."; reload() },
+                            onError = ::notifyError)
+                    }
+                )
+            }
+            complaintRequest?.let { request ->
+                ComplaintDialog(
+                    request = request,
+                    onDismiss = { complaintRequest = null },
+                    onSubmit = { body ->
+                        ApiClient.call("POST", "/api/complaints", body,
+                            onSuccess = { complaintRequest = null; statusText = it.optString("message"); reload() },
+                            onError = ::notifyError)
+                    }
+                )
+            }
+            selectedRequest?.let { request ->
+                ProposalsDialog(
+                    request = request,
+                    proposals = offers,
+                    onDismiss = { selectedRequest = null },
+                    onAccept = { proposalId ->
+                        ApiClient.call("POST", "/api/proposals/$proposalId/accept", JSONObject(),
+                            onSuccess = { selectedRequest = null; statusText = it.optString("message"); reload() },
+                            onError = ::notifyError)
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun Header() {
-    Row(
-        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 20.dp, vertical = 18.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun AuthScreen(
+    busy: Boolean,
+    status: String,
+    onAuth: (Boolean, String, String, String, String) -> Unit
+) {
+    var register by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf("CLIENT") }
+
+    Column(
+        Modifier.fillMaxSize().background(Pale).padding(22.dp),
+        verticalArrangement = Arrangement.Center
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text("Юридические услуги — просто и понятно", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+        Text("ЗАҢ ҚЫЗМЕТІ", color = Navy, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Text("Юридическая помощь на ваших условиях", color = Color.DarkGray)
+        Spacer(Modifier.height(22.dp))
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (register) "Создать аккаунт" else "Войти", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                if (register) {
+                    OutlinedTextField(name, { name = it }, label = { Text("ФИО") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Text("Тип аккаунта", fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
+                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юрист") })
+                    }
+                }
+                OutlinedTextField(phone, { phone = it }, label = { Text("Номер телефона") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                OutlinedTextField(password, { password = it }, label = { Text("Пароль") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
+                if (status.isNotBlank()) Text(status, color = Red, fontSize = 12.sp)
+                Button(
+                    onClick = { onAuth(register, name.trim(), phone.trim(), password, role) },
+                    enabled = !busy && phone.isNotBlank() && password.length >= (if (register) 10 else 1) && (!register || name.trim().length >= 2),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (busy) "Подключение..." else if (register) "Зарегистрироваться" else "Войти")
+                }
+                TextButton(onClick = { register = !register }) {
+                    Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
+                }
+                Text("Профиль консультанта активируется после проверки палатой или администратором.", color = Color.Gray, fontSize = 11.sp)
+            }
         }
-        Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
     }
 }
 
 @Composable
-private fun HomeScreen(role: String, open: (String) -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun HomeScreen(
+    user: JSONObject,
+    requests: List<JSONObject>,
+    onRequests: () -> Unit,
+    onCreate: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val role = user.optString("role")
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         item {
-            Text("Здравствуйте!", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = Navy)
-            Text("Найдите специалиста или разместите свою заявку.", color = Color.DarkGray)
+            Text("Здравствуйте, ${user.optString("full_name", "пользователь")}!", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Navy)
+            Text("Роль: ${roleLabel(role)}", color = Color.Gray)
         }
         item {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
                 Column(Modifier.fillMaxWidth().padding(18.dp)) {
                     Text("Юридическая помощь на ваших условиях", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
-                    Text("Опишите задачу и предложите стоимость. Юристы смогут откликнуться.", color = Color.White.copy(alpha = .9f))
+                    Text(
+                        if (role == "CLIENT") "Разместите задачу, предложите бюджет и сравните предложения специалистов."
+                        else if (role == "CONSULTANT") "Просматривайте заявки и отправляйте клиентам свои предложения."
+                        else "Рабочий кабинет палаты. Жалобы поступают по подтверждённой привязке консультанта.",
+                        color = Color.White.copy(alpha = .9f)
+                    )
                     Spacer(Modifier.height(14.dp))
-                    Button(onClick = { open("Заявки") }, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Navy)) {
-                        Text("Посмотреть заявки")
+                    Button(
+                        onClick = if (role == "CLIENT") onCreate else onRequests,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Navy)
+                    ) {
+                        Text(if (role == "CLIENT") "Создать заявку" else "Открыть заявки")
                     }
-                }
-            }
-        }
-        item { Text("Выберите направление", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Navy) }
-        items(listOf("Гражданские споры", "Семейное право", "Бизнес и договоры", "Трудовые вопросы", "Административные дела")) { service ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Gavel, contentDescription = null, tint = Blue)
-                    Spacer(Modifier.width(12.dp))
-                    Text(service, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
             }
         }
         item {
-            Text("Текущая роль: $role", color = Color.Gray, fontSize = 12.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (role == "CLIENT") "Мои заявки" else "Обновления", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Navy, modifier = Modifier.weight(1f))
+                IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+            }
+        }
+        if (requests.isEmpty()) {
+            item { Text("Пока нет заявок. Откройте раздел «Заявки», чтобы продолжить.", color = Color.Gray) }
+        } else {
+            items(requests.take(3), key = { it.optString("id") }) { item ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                        Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                        Text(item.optString("category"), color = Color.Gray, fontSize = 12.sp)
+                        Text("Статус: ${item.optString("status")}", color = Blue, fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun RequestsScreen(role: String) {
-    val requests = listOf(
-        Triple("Подготовка искового заявления", "Гражданское право · Астана", "от 25 000 ₸"),
-        Triple("Консультация по трудовому спору", "Трудовое право · Онлайн", "от 10 000 ₸"),
-        Triple("Проверка договора для ИП", "Бизнес · Астана", "от 15 000 ₸")
-    )
+private fun RequestsScreen(
+    user: JSONObject,
+    requests: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onCreate: () -> Unit,
+    onPropose: (JSONObject) -> Unit,
+    onOffers: (JSONObject) -> Unit,
+    onComplaint: (JSONObject) -> Unit,
+    busy: Boolean
+) {
+    val role = user.optString("role")
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Заявки", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
-        Text(if (role == "Клиент") "Ваши обращения и предложения специалистов" else "Доступные обращения клиентов", color = Color.Gray)
-        Spacer(Modifier.height(12.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(requests) { request ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        Text(request.first, fontWeight = FontWeight.Bold, color = Navy, fontSize = 16.sp)
-                        Text(request.second, color = Color.Gray, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(request.third, color = Blue, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            OutlinedButton(onClick = { }) { Text(if (role == "Клиент") "Подробнее" else "Откликнуться") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Заявки", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
+                Text(if (role == "CLIENT") "Ваши обращения и предложения специалистов" else "Открытые обращения клиентов", color = Color.Gray, fontSize = 12.sp)
+            }
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+        }
+        if (role == "CLIENT") {
+            Button(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("＋ Создать заявку") }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (requests.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(if (role == "CONSULTANT") "Нет открытых заявок или профиль ещё не подтверждён." else "Пока нет заявок.", color = Color.Gray)
+            }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(requests, key = { it.optString("id") }) { item ->
+                    RequestCard(
+                        item = item,
+                        role = role,
+                        onPropose = { onPropose(item) },
+                        onOffers = { onOffers(item) },
+                        onComplaint = { onComplaint(item) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequestCard(
+    item: JSONObject,
+    role: String,
+    onPropose: () -> Unit,
+    onOffers: () -> Unit,
+    onComplaint: () -> Unit
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(item.optString("category"), color = Blue, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(item.optString("description"), color = Color.DarkGray, fontSize = 13.sp, maxLines = 4)
+            Spacer(Modifier.height(6.dp))
+            Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+            Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            if (role == "CONSULTANT") {
+                Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
+                    Text(if (item.optBoolean("my_proposal")) "Вы уже откликнулись" else "Предложить цену")
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOffers, modifier = Modifier.weight(1f)) {
+                        Text("Отклики: ${item.optInt("proposals_count")}")
+                    }
+                    if (item.optString("status") == "ASSIGNED") {
+                        OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
+                    }
+                }
+                Text("Статус: ${item.optString("status")}", color = Color.Gray, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChambersScreen(
+    user: JSONObject,
+    chambers: List<JSONObject>,
+    complaints: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onUpdateComplaint: (String) -> Unit
+) {
+    val isChamber = user.optString("role") == "CHAMBER"
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (isChamber) "Жалобы палаты" else "Палаты", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.weight(1f))
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+        }
+        Text(
+            if (isChamber) "Обращения, направленные в вашу палату" else "Показываются только записи, прошедшие проверку администратора.",
+            fontSize = 12.sp, color = Color.Gray
+        )
+        if (isChamber) {
+            LazyColumn(contentPadding = PaddingValues(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(complaints, key = { it.optString("id") }) { complaint ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(complaint.optString("subject"), fontWeight = FontWeight.Bold, color = Navy)
+                            Text("Клиент: ${complaint.optString("client_name")}", color = Color.Gray, fontSize = 12.sp)
+                            Text(complaint.optString("description"), fontSize = 13.sp)
+                            Text("Статус: ${complaint.optString("status")}", color = Blue, fontSize = 12.sp)
+                            if (complaint.optString("status") == "NEW") {
+                                OutlinedButton(onClick = { onUpdateComplaint(complaint.optString("id")) }) {
+                                    Text("Принять в рассмотрение")
+                                }
+                            }
                         }
                     }
                 }
             }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(chambers, key = { it.optString("id") }) { chamber ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
+                            Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
+                            Text("Сведения проверены", color = Blue, fontSize = 11.sp)
+                        }
+                    }
+                }
+                if (chambers.isEmpty()) item { Text("Подтверждённые палаты пока не добавлены.", color = Color.Gray) }
+            }
         }
     }
 }
 
 @Composable
-private fun ChambersScreen() {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Палаты юридических консультантов", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy)
-        Text("Демонстрационный раздел. Сведения пока не загружаются из государственного реестра.", color = Color.Gray, fontSize = 13.sp)
-        Spacer(Modifier.height(14.dp))
-        listOf("Палата «Надёжный Защитник»", "Региональная палата юридических консультантов", "Палата профессиональных консультантов").forEachIndexed { index, name ->
-            Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AccountBalance, contentDescription = null, tint = Blue, modifier = Modifier.size(30.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(name, fontWeight = FontWeight.Bold, color = Navy)
-                        Text(if (index == 0) "Демонстрационная карточка" else "Пример записи — не официальные данные", color = Color.Gray, fontSize = 11.sp)
+private fun ProfileScreen(
+    user: JSONObject,
+    onSaveConsultant: (JSONObject) -> Unit,
+    onLogout: () -> Unit,
+    busy: Boolean
+) {
+    val role = user.optString("role")
+    var registration by remember(user) { mutableStateOf(user.optString("registration_number").takeUnless { it == "null" } ?: "") }
+    var region by remember(user) { mutableStateOf(user.optString("region").takeUnless { it == "null" } ?: "") }
+    var experience by remember(user) { mutableStateOf(user.optString("experience_years").takeUnless { it == "null" } ?: "0") }
+    var specialties by remember(user) { mutableStateOf(user.optJSONArray("specialties")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } } ?: "") }
+    var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("Профиль", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
+                    Text(user.optString("phone"), color = Color.Gray)
+                    Text("Роль: ${roleLabel(role)}", color = Blue)
+                    if (role == "CONSULTANT") {
+                        Text("Проверка: ${user.optString("verification_status", "PENDING")}", color = Red, fontSize = 12.sp)
                     }
-                    Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text("Проверка статуса палаты должна выполняться через подтверждённый официальный источник после согласования интеграции.", fontSize = 12.sp, color = Color.DarkGray)
+        if (role == "CONSULTANT") {
+            item {
+                Text("Профессиональный профиль", color = Navy, fontWeight = FontWeight.Bold)
+                OutlinedTextField(registration, { registration = it }, label = { Text("Регистрационный номер") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(region, { region = it }, label = { Text("Регион") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(experience, { experience = it.filter(Char::isDigit) }, label = { Text("Стаж, лет") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(bio, { bio = it }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+                Button(
+                    onClick = {
+                        val array = JSONArray()
+                        specialties.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { array.put(it) }
+                        val body = JSONObject()
+                            .put("registrationNumber", registration)
+                            .put("region", region)
+                            .put("experienceYears", experience.toIntOrNull() ?: 0)
+                            .put("specialties", array)
+                            .put("bio", bio)
+                        onSaveConsultant(body)
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Сохранить и отправить на проверку") }
+                Text("После изменения профиля статус проверки сбрасывается до повторного подтверждения.", color = Color.Gray, fontSize = 11.sp)
+            }
+        }
+        item {
+            OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Logout, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Выйти из аккаунта")
+            }
+        }
     }
 }
 
 @Composable
-private fun ProfileScreen(role: String, onRoleChange: (String) -> Unit) {
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Профиль", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Text("Тип пользователя", fontWeight = FontWeight.Bold, color = Navy)
-                Spacer(Modifier.height(8.dp))
-                listOf("Клиент", "Юридический консультант", "Палата", "Администратор").forEach { option ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onRoleChange(option) }.padding(vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = role == option, onClick = { onRoleChange(option) })
-                        Text(option)
+private fun CreateRequestDialog(onDismiss: () -> Unit, onSubmit: (JSONObject) -> Unit) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("Гражданское право") }
+    var min by remember { mutableStateOf("") }
+    var max by remember { mutableStateOf("") }
+    var region by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новая заявка") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                OutlinedTextField(title, { title = it }, label = { Text("Кратко опишите задачу") }, singleLine = true)
+                OutlinedTextField(category, { category = it }, label = { Text("Категория") }, singleLine = true)
+                OutlinedTextField(description, { description = it }, label = { Text("Подробности (от 30 символов)") }, minLines = 3)
+                OutlinedTextField(min, { min = it.filter(Char::isDigit) }, label = { Text("Минимальная цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("Максимальная цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(region, { region = it }, label = { Text("Город/регион") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val body = JSONObject()
+                        .put("title", title)
+                        .put("description", description)
+                        .put("category", category)
+                        .put("region", if (region.isBlank()) JSONObject.NULL else region)
+                        .put("budgetMin", min.toLongOrNull() ?: JSONObject.NULL)
+                        .put("budgetMax", max.toLongOrNull() ?: JSONObject.NULL)
+                        .put("serviceFormat", "ANY")
+                    onSubmit(body)
+                },
+                enabled = title.length >= 5 && description.length >= 30 && category.length >= 2
+            ) { Text("Опубликовать") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit: (JSONObject) -> Unit) {
+    var price by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Предложить условия") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                OutlinedTextField(price, { price = it.filter(Char::isDigit) }, label = { Text("Ваша цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(message, { message = it }, label = { Text("Что входит в услугу?") }, minLines = 3)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSubmit(JSONObject().put("price", price.toLong()).put("message", message)) },
+                enabled = price.toLongOrNull() != null && message.trim().length >= 5) { Text("Отправить отклик") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun ComplaintDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit: (JSONObject) -> Unit) {
+    var subject by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Жалоба в палату") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Обращение будет направлено в палату консультанта, закреплённого за заявкой.", fontSize = 12.sp, color = Color.Gray)
+                OutlinedTextField(subject, { subject = it }, label = { Text("Тема") }, singleLine = true)
+                OutlinedTextField(description, { description = it }, label = { Text("Обстоятельства (от 30 символов)") }, minLines = 4)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSubmit(JSONObject()
+                        .put("respondentConsultantId", request.optString("assigned_consultant_id"))
+                        .put("requestId", request.optString("id"))
+                        .put("subject", subject)
+                        .put("description", description))
+                },
+                enabled = subject.length >= 5 && description.length >= 30 && request.optString("assigned_consultant_id").isNotBlank()
+            ) { Text("Направить жалобу") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun ProposalsDialog(
+    request: JSONObject,
+    proposals: List<JSONObject>,
+    onDismiss: () -> Unit,
+    onAccept: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Отклики на заявку") },
+        text = {
+            if (proposals.isEmpty()) {
+                Text("Откликов пока нет.")
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 420.dp)) {
+                    items(proposals, key = { it.optString("id") }) { proposal ->
+                        Column(Modifier.fillMaxWidth().background(Pale, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                            Text(proposal.optString("consultant_name", "Юридический консультант"), fontWeight = FontWeight.Bold, color = Navy)
+                            Text("${proposal.optString("price")} ₸", color = Blue, fontWeight = FontWeight.Bold)
+                            Text(proposal.optString("message"), fontSize = 13.sp)
+                            Text("Статус: ${proposal.optString("status")}", fontSize = 11.sp, color = Color.Gray)
+                            if (request.optString("status") == "OPEN" && proposal.optString("status") == "PENDING") {
+                                Button(onClick = { onAccept(proposal.optString("id")) }) { Text("Принять предложение") }
+                            }
+                        }
                     }
                 }
             }
-        }
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.ReportProblem, tint = Red, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Жалоба в палату", color = Navy, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text("В рабочей версии обращение будет направляться в палату, к которой относится выбранный консультант. Сейчас форма и отправка ещё не подключены.", fontSize = 13.sp, color = Color.DarkGray)
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { }) { Text("Создать обращение") }
-            }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
+}
+
+private fun roleLabel(role: String): String = when (role) {
+    "CLIENT" -> "Клиент"
+    "CONSULTANT" -> "Юридический консультант"
+    "CHAMBER" -> "Палата"
+    "ADMIN" -> "Администратор"
+    else -> role
 }

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17365d">
+  <title>Заң Қызметі — Панель управления</title>
+  <style>
+    :root{font-family:Inter,Arial,sans-serif;color:#172b45;background:#f2f5f9}
+    *{box-sizing:border-box}body{margin:0}header{background:#17365d;color:#fff;padding:22px max(20px,calc((100% - 1120px)/2))}
+    header strong{font-size:20px}header span{display:block;opacity:.8;font-size:13px;margin-top:5px}
+    main{max-width:1120px;margin:26px auto;padding:0 18px}.panel{background:#fff;border-radius:16px;padding:20px;margin:16px 0;box-shadow:0 4px 20px #17365d0d}
+    h1{font-size:24px;margin:4px 0 8px}h2{font-size:18px;margin:0 0 14px;color:#17365d}
+    p.hint{color:#66758a;font-size:13px;line-height:1.5}
+    input,select,textarea{width:100%;padding:11px 12px;border:1px solid #d4dce7;border-radius:9px;font:inherit;background:#fff;margin:5px 0}
+    button{border:0;border-radius:9px;padding:10px 15px;background:#2874b2;color:#fff;font-weight:600;cursor:pointer;margin:4px}
+    button.secondary{background:#edf3fa;color:#17365d}button.danger{background:#bf3946}button:disabled{opacity:.5;cursor:not-allowed}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+    .item{border:1px solid #e0e6ef;border-radius:12px;padding:14px;margin:10px 0}
+    .item strong{display:block;color:#17365d;margin-bottom:6px}.muted{color:#738096;font-size:12px}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1;min-width:150px}
+    .status{margin:12px 0;color:#2874b2;font-size:13px;white-space:pre-wrap}.hidden{display:none!important}
+    @media(max-width:600px){main{padding:0 12px}.panel{padding:15px}}
+  </style>
+</head>
+<body>
+<header><strong>ЗАҢ ҚЫЗМЕТІ</strong><span>Административная панель — палаты, специалисты, обращения</span></header>
+<main>
+  <section id="login" class="panel">
+    <h1>Вход администратора</h1>
+    <p class="hint">Войдите с учётной записью ADMIN, созданной на сервере. Обычная регистрация не выдаёт административные права.</p>
+    <form id="loginForm">
+      <input id="phone" placeholder="Номер телефона" autocomplete="username" required>
+      <input id="password" placeholder="Пароль" type="password" autocomplete="current-password" required>
+      <button type="submit">Войти</button>
+    </form>
+    <div id="loginStatus" class="status" role="status"></div>
+  </section>
+
+  <section id="dashboard" class="hidden">
+    <div class="panel row">
+      <div><h1>Панель управления</h1><p class="hint">Все изменения фиксируются в журнале аудита.</p></div>
+      <button id="refresh" class="secondary">Обновить данные</button>
+      <button id="logout" class="danger">Выйти</button>
+    </div>
+
+    <section class="panel">
+      <h2>Добавить палату</h2>
+      <form id="chamberForm" class="grid">
+        <input id="chName" placeholder="Полное наименование палаты" required minlength="3">
+        <input id="chRegion" placeholder="Регион" required>
+        <input id="chNumber" placeholder="Номер в реестре (при наличии)">
+        <input id="chPhone" placeholder="Телефон">
+        <button type="submit">Добавить палату</button>
+      </form>
+      <p class="hint">Добавленная палата не появится в публичном каталоге, пока администратор не проверит её сведения и не укажет официальный источник.</p>
+      <div id="chambers"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Проверка юридических консультантов</h2>
+      <p class="hint">Сначала привяжите специалиста к подтверждённой палате, затем подтвердите его профиль.</p>
+      <div id="consultants"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Создать учётную запись палаты</h2>
+      <form id="chamberUserForm" class="grid">
+        <input id="cuName" placeholder="ФИО ответственного сотрудника" required>
+        <input id="cuPhone" placeholder="Номер телефона" required>
+        <input id="cuPassword" placeholder="Временный пароль (от 10 символов)" type="password" minlength="10" required>
+        <select id="cuChamber" required><option value="">Выберите подтверждённую палату</option></select>
+        <button type="submit">Создать кабинет палаты</button>
+      </form>
+      <p class="hint">Передайте пароль ответственному сотруднику безопасным способом и попросите заменить его после первого входа. Функции смены пароля будут добавлены в следующем этапе.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Жалобы клиентов</h2>
+      <div id="complaints"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Последние действия</h2>
+      <div id="audit"></div>
+    </section>
+  </section>
+  <div id="globalStatus" class="status" role="status"></div>
+</main>
+
+<script>
+(() => {
+  let token = null;
+  let chambers = [];
+  const $ = (id) => document.getElementById(id);
+  const status = (message) => { $('globalStatus').textContent = message || ''; };
+  const node = (tag, text, className = '') => {
+    const element = document.createElement(tag);
+    element.textContent = text ?? '';
+    if (className) element.className = className;
+    return element;
+  };
+  async function api(path, method = 'GET', body = undefined) {
+    const response = await fetch('/api' + path, {
+      method,
+      headers: {
+        ...(body === undefined ? {} : {'Content-Type':'application/json'}),
+        ...(token ? {Authorization:'Bearer ' + token} : {})
+      },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || payload.error || ('HTTP ' + response.status));
+    return payload;
+  }
+  function showDashboard(show) {
+    $('login').classList.toggle('hidden', show);
+    $('dashboard').classList.toggle('hidden', !show);
+  }
+  function addButton(parent, label, handler, style = 'secondary') {
+    const button = node('button', label, style);
+    button.type = 'button';
+    button.addEventListener('click', handler);
+    parent.append(button);
+    return button;
+  }
+  function renderChambers(list) {
+    chambers = list;
+    const root = $('chambers');
+    root.replaceChildren();
+    const active = list.filter(c => c.registry_verified && c.status === 'ACTIVE');
+    const select = $('cuChamber');
+    select.replaceChildren(node('option','Выберите подтверждённую палату'));
+    active.forEach(c => {
+      const option = node('option', c.name); option.value = c.id; select.append(option);
+    });
+    list.forEach(ch => {
+      const card = node('div','', 'item');
+      card.append(node('strong', ch.name));
+      card.append(node('div', ch.region + ' · ' + ch.status + (ch.registry_verified ? ' · сведения проверены' : ' · ожидает проверки'), 'muted'));
+      if (!ch.registry_verified) {
+        addButton(card, 'Подтвердить сведения', async () => {
+          const source = window.prompt('Укажите официальный источник проверки (ссылка или точное описание источника):');
+          if (!source || source.trim().length < 8) return;
+          try { await api('/admin/chambers/' + ch.id + '/verify', 'POST', {registrySource:source.trim()}); status('Палата подтверждена.'); await refresh(); }
+          catch (e) { status(e.message); }
+        });
+      }
+      root.append(card);
+    });
+    if (!list.length) root.append(node('p','Пока нет добавленных палат.','muted'));
+  }
+  function renderConsultants(list) {
+    const root = $('consultants'); root.replaceChildren();
+    const activeChambers = chambers.filter(c => c.registry_verified && c.status === 'ACTIVE');
+    list.forEach(person => {
+      const card = node('div','', 'item');
+      card.append(node('strong', person.full_name + ' · ' + person.verification_status));
+      card.append(node('div', 'Телефон: ' + person.phone + ' · Стаж: ' + person.experience_years + ' лет', 'muted'));
+      card.append(node('div', 'Регистрационный номер: ' + (person.registration_number || 'не указан') + ' · Регион: ' + (person.region || 'не указан'), 'muted'));
+      const select = document.createElement('select');
+      select.append(node('option','Выберите палату'));
+      activeChambers.forEach(ch => {
+        const opt = node('option',ch.name); opt.value = ch.id;
+        if (ch.id === person.chamber_id) opt.selected = true;
+        select.append(opt);
+      });
+      card.append(select);
+      addButton(card,'Привязать к палате',async () => {
+        if (!select.value) { status('Сначала выберите палату.'); return; }
+        try { await api('/admin/consultants/' + person.id + '/chamber','PUT',{chamberId:select.value}); status('Палата назначена. Профиль ожидает повторного подтверждения.'); await refresh(); }
+        catch(e){ status(e.message); }
+      });
+      addButton(card,'Подтвердить консультанта',async () => {
+        try { await api('/admin/consultants/' + person.id + '/verify','POST',{status:'VERIFIED'}); status('Статус консультанта подтверждён.'); await refresh(); }
+        catch(e){ status(e.message); }
+      });
+      addButton(card,'Отклонить',async () => {
+        const note = window.prompt('Укажите причину отказа:') || '';
+        try { await api('/admin/consultants/' + person.id + '/verify','POST',{status:'REJECTED',note}); status('Решение сохранено.'); await refresh(); }
+        catch(e){ status(e.message); }
+      },'danger');
+      root.append(card);
+    });
+    if (!list.length) root.append(node('p','Профилей консультантов пока нет.','muted'));
+  }
+  function renderComplaints(list) {
+    const root = $('complaints'); root.replaceChildren();
+    list.forEach(item => {
+      const card = node('div','', 'item');
+      card.append(node('strong', item.subject + ' · ' + item.status));
+      card.append(node('div', item.chamber_name + ' · клиент: ' + item.client_name + ' · консультант: ' + item.consultant_name, 'muted'));
+      root.append(card);
+    });
+    if (!list.length) root.append(node('p','Жалоб пока нет.','muted'));
+  }
+  function renderAudit(list) {
+    const root = $('audit'); root.replaceChildren();
+    list.forEach(item => root.append(node('div', item.created_at + ' · ' + item.action + ' · ' + item.entity_type, 'muted')));
+    if (!list.length) root.append(node('p','Записей пока нет.','muted'));
+  }
+  async function refresh() {
+    status('Загрузка данных...');
+    try {
+      const [allChambers, consultants, complaints, audit] = await Promise.all([
+        api('/admin/chambers/all'),
+        api('/admin/consultants'),
+        api('/admin/complaints'),
+        api('/admin/audit')
+      ]);
+      renderChambers(allChambers.chambers || []);
+      renderConsultants(consultants.consultants || []);
+      renderComplaints(complaints.complaints || []);
+      renderAudit(audit.events || []);
+      status('Данные обновлены.');
+    } catch (e) {
+      status(e.message);
+      if (/token|сесс|авторизац/i.test(e.message)) { token = null; showDashboard(false); }
+    }
+  }
+  $('loginForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('loginStatus').textContent = 'Выполняется вход...';
+    try {
+      const login = await fetch('/api/auth/login', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({phone:$('phone').value.trim(),password:$('password').value})
+      });
+      const payload = await login.json();
+      if (!login.ok) throw new Error(payload.message || 'Не удалось войти.');
+      token = payload.token;
+      if (payload.user.role !== 'ADMIN') throw new Error('У этой учётной записи нет прав администратора.');
+      $('loginStatus').textContent = '';
+      showDashboard(true);
+      await refresh();
+    } catch(e) { token = null; $('loginStatus').textContent = e.message; }
+  });
+  $('logout').addEventListener('click', () => { token = null; showDashboard(false); status('Вы вышли.'); });
+  $('refresh').addEventListener('click', refresh);
+  $('chamberForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      await api('/admin/chambers','POST',{
+        name:$('chName').value.trim(), region:$('chRegion').value.trim(),
+        registryNumber:$('chNumber').value.trim() || undefined,
+        phone:$('chPhone').value.trim() || undefined
+      });
+      event.target.reset(); status('Палата добавлена и ожидает проверки.'); await refresh();
+    } catch(e) { status(e.message); }
+  });
+  $('chamberUserForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      await api('/admin/chamber-users','POST',{
+        fullName:$('cuName').value.trim(), phone:$('cuPhone').value.trim(),
+        password:$('cuPassword').value, chamberId:$('cuChamber').value
+      });
+      event.target.reset(); status('Кабинет палаты создан.');
+    } catch(e) { status(e.message); }
+  });
+})();
+</script>
+</body>
+</html>
