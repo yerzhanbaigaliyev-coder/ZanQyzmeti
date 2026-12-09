@@ -141,9 +141,22 @@ fun ZanQyzmetiApp() {
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
     var gratitudeRequest by remember { mutableStateOf<JSONObject?>(null) }
     var agreementRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var documentsOwner by remember { mutableStateOf("") }
+    var documentsTitle by remember { mutableStateOf("Документы профиля") }
+    var profileDocuments by remember { mutableStateOf(emptyList<JSONObject>()) }
     var createRequest by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    fun loadProfileDocuments(ownerId: String, title: String) {
+        if (ownerId.isBlank() || ownerId == "null") return
+        ApiClient.call("GET", "/api/profiles/$ownerId/documents", onSuccess = {
+            profileDocuments = it.optJSONArray("documents").objects()
+            documentsOwner = ownerId
+            documentsTitle = title
+        }, onError = ::notifyError)
+    }
 
     fun notifyError(message: String) {
         busy = false
@@ -296,6 +309,11 @@ fun ZanQyzmetiApp() {
                             onGratitude = { gratitudeRequest = it },
                             onCreateAgreement = { agreementRequest = it },
                             onAcceptAgreement = { request -> ApiClient.call("PATCH", "/api/agreements/${request.optString("agreement_id")}/accept", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onViewDocuments = { request ->
+                                val ownerId = if (user!!.optString("role") == "CLIENT") request.optString("assigned_consultant_id") else request.optString("client_id")
+                                val ownerTitle = if (user!!.optString("role") == "CLIENT") "Документы юриста" else "Документы клиента"
+                                loadProfileDocuments(ownerId, ownerTitle)
+                            },
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                             onComplete = { request -> ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/completion", JSONObject().put("completionNote", "Юрист отметил выполнение заказа. Просьба проверить результат и подтвердить завершение."), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
@@ -334,6 +352,7 @@ fun ZanQyzmetiApp() {
                                     onSuccess = { statusText = it.optString("message"); reload() },
                                     onError = ::notifyError)
                             },
+                            onViewConsultantDocuments = { id, title -> loadProfileDocuments(id, title) },
                             onUpdateComplaint = { id ->
                                 val body = JSONObject().put("status", "UNDER_REVIEW")
                                 ApiClient.call("PATCH", "/api/chamber/complaints/$id", body,
@@ -383,6 +402,19 @@ fun ZanQyzmetiApp() {
                             onSuccess = { proposalRequest = null; statusText = "Отклик отправлен."; reload() },
                             onError = ::notifyError)
                     }
+                )
+            }
+            if (documentsOwner.isNotBlank()) {
+                ProfileDocumentsDialog(
+                    title = documentsTitle,
+                    documents = profileDocuments,
+                    onOpen = { documentId ->
+                        ApiClient.call("GET", "/api/profile-documents/$documentId/url", onSuccess = { response ->
+                            val url = response.optString("url")
+                            if (url.startsWith("https://")) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }, onError = ::notifyError)
+                    },
+                    onDismiss = { documentsOwner = "" }
                 )
             }
             agreementRequest?.let { request ->
@@ -583,6 +615,7 @@ private fun RequestsScreen(
     onGratitude: (JSONObject) -> Unit,
     onCreateAgreement: (JSONObject) -> Unit,
     onAcceptAgreement: (JSONObject) -> Unit,
+    onViewDocuments: (JSONObject) -> Unit,
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
     onConfirmCompletion: (JSONObject) -> Unit,
@@ -617,6 +650,7 @@ private fun RequestsScreen(
                         onGratitude = { onGratitude(item) },
                         onCreateAgreement = { onCreateAgreement(item) },
                         onAcceptAgreement = { onAcceptAgreement(item) },
+                        onViewDocuments = { onViewDocuments(item) },
                         onChat = { onChat(item) },
                         onComplete = { onComplete(item) },
                         onConfirmCompletion = { onConfirmCompletion(item) }
@@ -637,6 +671,7 @@ private fun RequestCard(
     onGratitude: () -> Unit,
     onCreateAgreement: () -> Unit,
     onAcceptAgreement: () -> Unit,
+    onViewDocuments: () -> Unit,
     onChat: () -> Unit,
     onComplete: () -> Unit,
     onConfirmCompletion: () -> Unit
@@ -654,6 +689,7 @@ private fun RequestCard(
             if (role == "CONSULTANT" && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 Text(if (item.optString("status") == "CLOSED") "Заказ завершён" else "Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с клиентом") }
+                OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы клиента") }
                 when (item.optString("agreement_status")) {
                     "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Согласовать договор") }
                     "ACTIVE" -> Button(onClick = onComplete, modifier = Modifier.fillMaxWidth()) { Text("Завершить выполнение") }
@@ -673,6 +709,7 @@ private fun RequestCard(
                     if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
                         OutlinedButton(onClick = onChat, modifier = Modifier.weight(1f)) { Text("Чат с юристом") }
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
+                        OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы юриста") }
                     }
                 }
                 if (item.optString("status") == "ASSIGNED") {
@@ -707,7 +744,8 @@ private fun ChambersScreen(
     onMembershipDecision: (String, String) -> Unit,
     onApplyMembership: (String) -> Unit,
     onAcceptInvitation: (String, Boolean) -> Unit,
-    onUpdateComplaint: (String) -> Unit
+    onUpdateComplaint: (String) -> Unit,
+    onViewConsultantDocuments: (String, String) -> Unit
 ) {
     val role = user.optString("role")
     val isChamber = role == "CHAMBER"
@@ -760,6 +798,7 @@ private fun ChambersScreen(
                             Text("Телефон: ${membership.optString("phone")}", color = Color.Gray, fontSize = 12.sp)
                             Text("Стаж: ${membership.optInt("experience_years")} лет · Регион: ${membership.optString("region", "не указан")}", fontSize = 12.sp)
                             Text("Статус: ${membership.optString("status")}", color = Blue, fontSize = 12.sp)
+                            OutlinedButton(onClick = { onViewConsultantDocuments(membership.optString("consultant_id"), "Документы консультанта") }) { Text("Документы консультанта") }
                             if (membership.optString("status") == "REQUESTED") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = { onMembershipDecision(membership.optString("id"), "ACCEPT") }) { Text("Принять") }
@@ -1042,6 +1081,37 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
                 enabled = price.toLongOrNull() != null && message.trim().length >= 5) { Text("Отправить отклик") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun ProfileDocumentsDialog(
+    title: String,
+    documents: List<JSONObject>,
+    onOpen: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            if (documents.isEmpty()) {
+                Text("Участник пока не прикрепил общедоступные документы.", color = Color.Gray)
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(documents, key = { it.optString("id") }) { doc ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(doc.optString("document_name"), color = Navy, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text(doc.optString("mime_type"), color = Color.Gray, fontSize = 10.sp)
+                            }
+                            TextButton(onClick = { onOpen(doc.optString("id")) }) { Text("Открыть") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
     )
 }
 
