@@ -4,9 +4,9 @@ import { config } from './config.js';
 const { Pool } = pg;
 export const pool = new Pool({
   connectionString: config.databaseUrl,
-  max: 12,
+  max: Number(process.env.DB_POOL_MAX || 5),
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: 10000,
   application_name: 'zanqyzmeti-api'
 });
 pool.on('error', (error) => console.error('PostgreSQL pool error:', error.message));
