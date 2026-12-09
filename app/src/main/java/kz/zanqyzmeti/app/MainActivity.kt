@@ -219,6 +219,8 @@ fun ZanQyzmetiApp() {
     var gratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
     var memberships by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var publicConsultants by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var ratingAgreement by remember { mutableStateOf<JSONObject?>(null) }
     var offers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
     var chatRequest by remember { mutableStateOf<JSONObject?>(null) }
@@ -254,6 +256,8 @@ fun ZanQyzmetiApp() {
         val current = user ?: return
         busy = true
         when {
+            tab == "Юристы" && current.optString("role") == "CLIENT" ->
+                ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
             tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
                     requests = it.optJSONArray("requests").objects()
@@ -380,7 +384,7 @@ fun ZanQyzmetiApp() {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Жалобы", "Палаты", "Профиль")).forEach { item ->
+                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Юристы", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Жалобы", "Палаты", "Профиль")).forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
                                 onClick = { tab = item; statusText = "" },
@@ -389,6 +393,7 @@ fun ZanQyzmetiApp() {
                                         "Заявки" -> Icons.Default.Assignment
                                         "Палаты" -> Icons.Default.AccountBalance
                                         "Жалобы" -> Icons.Default.Assignment
+                                        "Юристы" -> Icons.Default.Person
                                         "Профиль" -> Icons.Default.Person
                                         else -> Icons.Default.Home
                                     }, contentDescription = item)
@@ -409,6 +414,7 @@ fun ZanQyzmetiApp() {
                         )
                     }
                     when (tab) {
+                        "Юристы" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
                         "Жалобы" -> ComplaintsScreen(
                             role = user!!.optString("role"), complaints = complaints,
                             onRefresh = ::reload,
@@ -427,6 +433,7 @@ fun ZanQyzmetiApp() {
                             onOffers = ::loadProposals,
                             onComplaint = { complaintRequest = it },
                             onGratitude = { gratitudeRequest = it },
+                            onReview = { ratingAgreement = it },
                             onCreateAgreement = { agreementRequest = it },
                             onAcceptAgreement = { request -> ApiClient.call("PATCH", "/api/agreements/${request.optString("agreement_id")}/accept", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onViewDocuments = { request ->
@@ -549,6 +556,12 @@ fun ZanQyzmetiApp() {
                             onError = ::notifyError)
                     }
                 )
+            }
+            ratingAgreement?.let { request ->
+                ServiceReviewDialog(request, onDismiss = { ratingAgreement = null }, onSubmit = { rating, comment ->
+                    ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/review", JSONObject().put("rating", rating).put("comment", comment),
+                        onSuccess = { ratingAgreement = null; statusText = it.optString("message", "Оценка сохранена."); reload() }, onError = ::notifyError)
+                })
             }
             gratitudeRequest?.let { request ->
                 GratitudeDialog(
@@ -752,6 +765,7 @@ private fun RequestsScreen(
     onOffers: (JSONObject) -> Unit,
     onComplaint: (JSONObject) -> Unit,
     onGratitude: (JSONObject) -> Unit,
+    onReview: (JSONObject) -> Unit,
     onCreateAgreement: (JSONObject) -> Unit,
     onAcceptAgreement: (JSONObject) -> Unit,
     onViewDocuments: (JSONObject) -> Unit,
@@ -805,6 +819,7 @@ private fun RequestsScreen(
                         onOffers = { onOffers(item) },
                         onComplaint = { onComplaint(item) },
                         onGratitude = { onGratitude(item) },
+                        onReview = { onReview(item) },
                         onCreateAgreement = { onCreateAgreement(item) },
                         onAcceptAgreement = { onAcceptAgreement(item) },
                         onViewDocuments = { onViewDocuments(item) },
@@ -828,6 +843,7 @@ private fun RequestCard(
     onOffers: () -> Unit,
     onComplaint: () -> Unit,
     onGratitude: () -> Unit,
+    onReview: () -> Unit,
     onCreateAgreement: () -> Unit,
     onAcceptAgreement: () -> Unit,
     onViewDocuments: () -> Unit,
@@ -873,6 +889,8 @@ private fun RequestCard(
                 }
                 if (item.optString("completion_status") == "PENDING") {
                     OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
+                } else if (item.optString("completion_status") == "CONFIRMED") {
+                    OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить клиента") }
                 }
             } else if (role == "CONSULTANT") {
                 Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
@@ -901,6 +919,7 @@ private fun RequestCard(
                 if (item.optString("completion_status") == "PENDING") {
                     OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
                 } else if (item.optString("completion_status") == "CONFIRMED") {
+                    OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить юриста") }
                     OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить юриста") }
                 }
                 Text("Статус: ${statusLabel(item.optString("status"))}", color = Color.Gray, fontSize = 11.sp)
@@ -1468,6 +1487,77 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
             Button(onClick = { onSubmit(JSONObject().put("price", price.toLong()).put("message", message)) },
                 enabled = price.toLongOrNull() != null && message.trim().length >= 5) { Text("Отправить отклик") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+
+@Composable
+private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Юристы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Все активные специалисты приложения", color = Color.Gray, fontSize = 12.sp)
+            }
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+        }
+        if (consultants.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Список юристов пока пуст.", color = Color.Gray) }
+        else LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(consultants, key = { it.optString("id") }) { ConsultantDirectoryCard(it) }
+        }
+    }
+}
+
+@Composable
+private fun ConsultantDirectoryCard(consultant: JSONObject) {
+    var avatar by remember(consultant.optString("id")) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val id = consultant.optString("id")
+    LaunchedEffect(id, consultant.optString("avatar_url")) {
+        if (consultant.optString("avatar_url").isNotBlank() && consultant.optString("avatar_url") != "null") {
+            ApiClient.call("GET", "/api/profiles/$id/avatar/url", onSuccess = { response ->
+                val url = response.optString("url")
+                if (url.startsWith("https://")) loadAvatarBitmap(url, consultant.optString("avatar_url")) { avatar = it }
+            }, onError = {})
+        }
+    }
+    val rating = consultant.optDouble("average_rating", 0.0)
+    val stars = ((rating / 2.0) + 0.5).toInt().coerceIn(0,5)
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (avatar != null) Image(bitmap = avatar!!.asImageBitmap(), contentDescription = "Фото юриста", modifier = Modifier.size(54.dp).background(Pale, RoundedCornerShape(27.dp)), contentScale = ContentScale.Crop)
+            else Box(Modifier.size(54.dp).background(Pale, RoundedCornerShape(27.dp)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Person, contentDescription = null, tint = Blue, modifier = Modifier.size(30.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                val region = consultant.optString("region")
+                if (region.isNotBlank() && region != "null") Text(region, color = Color.Gray, fontSize = 11.sp)
+                Text(String.format(Locale.US, "%.1f/10", rating) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Оценок: ${consultant.optInt("review_count")}", color = Color.Gray, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServiceReviewDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit: (Int, String) -> Unit) {
+    var rating by remember { mutableIntStateOf(10) }
+    var comment by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Оценить участника услуги") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                Text("Поставьте оценку от 0 до 10. Она отобразится в профиле участника.", color = Color.Gray, fontSize = 12.sp)
+                val stars = ((rating / 2.0) + 0.5).toInt().coerceIn(0,5)
+                Text("$rating / 10   " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Slider(value = rating.toFloat(), onValueChange = { rating = it.toInt().coerceIn(0,10) }, valueRange = 0f..10f, steps = 9)
+                OutlinedTextField(comment, { comment = it }, label = { Text("Комментарий (необязательно)") }, minLines = 2, maxLines = 4)
+            }
+        },
+        confirmButton = { Button(onClick = { onSubmit(rating, comment.trim()) }) { Text("Сохранить оценку") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
 }
