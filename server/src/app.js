@@ -565,6 +565,174 @@ app.patch('/api/chamber/complaints/:id', requireAuth, requireRole('CHAMBER'), as
   res.json({ complaint: result.rows[0] });
 }));
 
+
+/* Service agreement lifecycle */
+app.post('/api/requests/:id/agreement', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  const { amount, paymentMethod, paymentTiming, startAt, deadlineAt, workList, clientRequirements, additionalTerms } = req.body || {};
+  const price = Number(amount);
+  const start = new Date(startAt);
+  const deadline = new Date(deadlineAt);
+  if (!Number.isFinite(price) || price < 0 || !['BANK_TRANSFER','CASH'].includes(paymentMethod) ||
+      !['BEFORE','AFTER','MILESTONE'].includes(paymentTiming) || !Number.isFinite(start.getTime()) ||
+      !Number.isFinite(deadline.getTime()) || deadline < start || !Array.isArray(workList) ||
+      workList.length < 1 || workList.length > 30 || typeof clientRequirements !== 'string' || clientRequirements.trim().length < 10) {
+    return res.status(400).json({ error: 'INVALID_AGREEMENT', message: 'Проверьте сумму, способ и срок оплаты, даты, перечень работ и требования клиента.' });
+  }
+  const request = await pool.query(
+    "SELECT id, client_id, assigned_consultant_id, status FROM service_requests WHERE id = $1",
+    [req.params.id]
+  );
+  const row = request.rows[0];
+  if (!row || row.client_id !== req.user.id || row.status !== 'ASSIGNED') {
+    return res.status(404).json({ error: 'ASSIGNED_REQUEST_NOT_FOUND', message: 'Активная заявка с выбранным консультантом не найдена.' });
+  }
+  const result = await pool.query(
+    `INSERT INTO service_agreements
+      (request_id, client_id, consultant_id, amount, payment_method, payment_timing,
+       start_at, deadline_at, work_list, client_requirements, additional_terms, status)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,'PENDING_ACCEPTANCE')
+     RETURNING *`,
+    [row.id, row.client_id, row.assigned_consultant_id, price, paymentMethod, paymentTiming,
+      start.toISOString(), deadline.toISOString(), JSON.stringify(workList), clientRequirements.trim(),
+      typeof additionalTerms === 'string' ? additionalTerms.slice(0,5000) : '']
+  );
+  await audit(req.user.id, 'SERVICE_AGREEMENT_CREATED', 'SERVICE_AGREEMENT', result.rows[0].id);
+  res.status(201).json({ agreement: result.rows[0], message: 'Типовой договор сформирован и направлен консультанту на согласование.' });
+}));
+
+app.get('/api/agreements/:id', requireAuth, asyncRoute(async (req, res) => {
+  const result = await pool.query('SELECT * FROM service_agreements WHERE id = $1', [req.params.id]);
+  const agreement = result.rows[0];
+  if (!agreement) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (![agreement.client_id, agreement.consultant_id, req.user.role === 'ADMIN' ? req.user.id : null].includes(req.user.id)) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+  res.json({ agreement, template: 'Типовой договор оказания юридических услуг. Согласованные сторонами условия являются частью договора; перед запуском в промышленную эксплуатацию текст шаблона должен пройти юридическую проверку на соответствие законодательству Республики Казахстан.' });
+}));
+
+app.patch('/api/agreements/:id/accept', requireAuth, asyncRoute(async (req, res) => {
+  const result = await inTransaction(async (client) => {
+    const found = await client.query('SELECT * FROM service_agreements WHERE id = $1 FOR UPDATE', [req.params.id]);
+    const a = found.rows[0];
+    if (!a || ![a.client_id, a.consultant_id].includes(req.user.id)) return null;
+    if (!['PENDING_ACCEPTANCE','ACTIVE'].includes(a.status)) return { conflict: true };
+    const field = req.user.id === a.client_id ? 'client_accepted_at' : 'consultant_accepted_at';
+    await client.query(`UPDATE service_agreements SET ${field} = COALESCE(${field}, NOW()), updated_at = NOW() WHERE id = $1`, [a.id]);
+    const updated = await client.query(
+      `UPDATE service_agreements SET status = CASE
+         WHEN client_accepted_at IS NOT NULL AND consultant_accepted_at IS NOT NULL THEN 'ACTIVE'
+         ELSE 'PENDING_ACCEPTANCE' END, updated_at = NOW()
+       WHERE id = $1 RETURNING *`, [a.id]);
+    return updated.rows[0];
+  });
+  if (!result) return res.status(404).json({ error: 'NOT_FOUND_OR_FORBIDDEN' });
+  if (result.conflict) return res.status(409).json({ error: 'AGREEMENT_NOT_PENDING' });
+  await audit(req.user.id, 'SERVICE_AGREEMENT_ACCEPTED', 'SERVICE_AGREEMENT', req.params.id);
+  res.json({ agreement: result, message: result.status === 'ACTIVE' ? 'Договор согласован обеими сторонами. Работы можно начинать.' : 'Ваше согласие сохранено. Ожидается вторая сторона.' });
+}));
+
+app.post('/api/agreements/:id/completion', requireAuth, asyncRoute(async (req, res) => {
+  const agreement = await pool.query("SELECT id, client_id, consultant_id, status FROM service_agreements WHERE id = $1", [req.params.id]);
+  const a = agreement.rows[0];
+  if (!a || ![a.client_id, a.consultant_id].includes(req.user.id)) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (a.status !== 'ACTIVE' && a.status !== 'COMPLETION_PENDING') return res.status(409).json({ error: 'AGREEMENT_NOT_ACTIVE' });
+  const note = typeof req.body?.completionNote === 'string' ? req.body.completionNote.trim().slice(0,5000) : '';
+  const result = await pool.query(
+    `INSERT INTO service_completions(agreement_id, initiated_by, completion_note)
+     VALUES($1,$2,$3) ON CONFLICT(agreement_id) DO UPDATE SET
+       initiated_by = EXCLUDED.initiated_by, completion_note = EXCLUDED.completion_note,
+       status = 'PENDING', client_confirmed_at = NULL, consultant_confirmed_at = NULL, updated_at = NOW()
+     RETURNING *`, [a.id, req.user.id, note]);
+  await pool.query("UPDATE service_agreements SET status = 'COMPLETION_PENDING', updated_at = NOW() WHERE id = $1", [a.id]);
+  res.status(201).json({ completion: result.rows[0], message: 'Соглашение об окончании услуги направлено второй стороне.' });
+}));
+
+app.patch('/api/completions/:id/confirm', requireAuth, asyncRoute(async (req, res) => {
+  const result = await inTransaction(async (client) => {
+    const found = await client.query(
+      `SELECT sc.*, sa.client_id, sa.consultant_id, sa.request_id
+       FROM service_completions sc JOIN service_agreements sa ON sa.id = sc.agreement_id
+       WHERE sc.id = $1 FOR UPDATE OF sc, sa`, [req.params.id]);
+    const c = found.rows[0];
+    if (!c || ![c.client_id, c.consultant_id].includes(req.user.id)) return null;
+    if (c.status !== 'PENDING') return { conflict: true };
+    const field = req.user.id === c.client_id ? 'client_confirmed_at' : 'consultant_confirmed_at';
+    await client.query(`UPDATE service_completions SET ${field} = COALESCE(${field}, NOW()), updated_at = NOW() WHERE id = $1`, [c.id]);
+    const updated = await client.query(
+      `UPDATE service_completions SET status = CASE
+         WHEN client_confirmed_at IS NOT NULL AND consultant_confirmed_at IS NOT NULL THEN 'CONFIRMED'
+         ELSE 'PENDING' END, updated_at = NOW() WHERE id = $1 RETURNING *`, [c.id]);
+    if (updated.rows[0].status === 'CONFIRMED') {
+      await client.query("UPDATE service_agreements SET status = 'COMPLETED', updated_at = NOW() WHERE id = $1", [c.agreement_id]);
+      await client.query("UPDATE service_requests SET status = 'CLOSED', updated_at = NOW() WHERE id = $1", [c.request_id]);
+    }
+    return updated.rows[0];
+  });
+  if (!result) return res.status(404).json({ error: 'NOT_FOUND_OR_FORBIDDEN' });
+  if (result.conflict) return res.status(409).json({ error: 'COMPLETION_ALREADY_FINAL' });
+  res.json({ completion: result, message: result.status === 'CONFIRMED' ? 'Обе стороны подтвердили завершение услуги. Теперь можно оставить оценки.' : 'Подтверждение сохранено. Ожидается вторая сторона.' });
+}));
+
+app.post('/api/agreements/:id/review', requireAuth, asyncRoute(async (req, res) => {
+  const rating = Number(req.body?.rating);
+  const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0,2000) : '';
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'INVALID_RATING' });
+  const agreement = await pool.query(
+    `SELECT sa.request_id, sa.client_id, sa.consultant_id, sc.status AS completion_status
+     FROM service_agreements sa JOIN service_completions sc ON sc.agreement_id = sa.id
+     WHERE sa.id = $1`, [req.params.id]);
+  const a = agreement.rows[0];
+  if (!a || a.completion_status !== 'CONFIRMED' || ![a.client_id,a.consultant_id].includes(req.user.id)) {
+    return res.status(403).json({ error: 'REVIEW_NOT_ALLOWED', message: 'Оценка доступна участникам после взаимного подтверждения завершения услуги.' });
+  }
+  const subjectId = req.user.id === a.client_id ? a.consultant_id : a.client_id;
+  const result = await pool.query(
+    `INSERT INTO service_reviews(request_id, reviewer_id, subject_id, rating, comment)
+     VALUES($1,$2,$3,$4,$5) RETURNING *`,
+    [a.request_id, req.user.id, subjectId, rating, comment]);
+  await audit(req.user.id, 'SERVICE_REVIEW_CREATED', 'SERVICE_REVIEW', result.rows[0].id);
+  res.status(201).json({ review: result.rows[0], message: 'Оценка и отзыв опубликованы в профиле.' });
+}));
+
+app.get('/api/profiles/:id/reputation', requireAuth, asyncRoute(async (req, res) => {
+  const user = await pool.query("SELECT id, full_name, role, avatar_url, status FROM users WHERE id = $1", [req.params.id]);
+  if (!user.rows[0] || user.rows[0].status !== 'ACTIVE') return res.status(404).json({ error: 'PROFILE_NOT_FOUND' });
+  const [reviews, summary, complaintSummary] = await Promise.all([
+    pool.query(`SELECT r.rating, r.comment, r.created_at, u.full_name AS reviewer_name, u.role AS reviewer_role
+      FROM service_reviews r JOIN users u ON u.id = r.reviewer_id WHERE r.subject_id = $1 ORDER BY r.created_at DESC LIMIT 100`, [req.params.id]),
+    pool.query('SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating),2),0) AS average FROM service_reviews WHERE subject_id = $1', [req.params.id]),
+    pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE respondent_consultant_id = $1", [req.params.id])
+  ]);
+  res.json({ profile: user.rows[0], rating: summary.rows[0], reviews: reviews.rows,
+    complaint_count: complaintSummary.rows[0].count,
+    privacy_note: 'Содержание жалоб доступно только сторонам обращения и соответствующей палате.' });
+}));
+
+app.put('/api/profile/avatar', requireAuth, asyncRoute(async (req, res) => {
+  const avatarUrl = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl.trim() : '';
+  if (avatarUrl && (!/^https:\/\//i.test(avatarUrl) || avatarUrl.length > 2000)) {
+    return res.status(400).json({ error: 'INVALID_AVATAR_URL', message: 'Укажите защищённую HTTPS-ссылку на фотографию.' });
+  }
+  const result = await pool.query('UPDATE users SET avatar_url = NULLIF($2, \'\'), updated_at = NOW() WHERE id = $1 RETURNING id, avatar_url', [req.user.id, avatarUrl]);
+  res.json({ profile: result.rows[0], message: 'Ссылка на фотографию профиля сохранена.' });
+}));
+
+app.delete('/api/account', requireAuth, asyncRoute(async (req, res) => {
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!password || !(await bcrypt.compare(password, (await pool.query('SELECT password_hash FROM users WHERE id = $1', [req.user.id])).rows[0]?.password_hash || ''))) {
+    return res.status(401).json({ error: 'PASSWORD_REQUIRED', message: 'Для удаления профиля подтвердите пароль.' });
+  }
+  await inTransaction(async (client) => {
+    const suffix = req.user.id.replaceAll('-', '').slice(0, 24);
+    await client.query("UPDATE users SET full_name = 'Удалённый профиль', phone = $2, password_hash = $3, status = 'SUSPENDED', avatar_url = NULL, chamber_id = NULL, updated_at = NOW() WHERE id = $1",
+      [req.user.id, 'del-' + suffix, await bcrypt.hash(require('node:crypto').randomUUID(), 12)]);
+    await client.query("UPDATE consultant_profiles SET registration_number = NULL, region = NULL, experience_years = 0, specialties = '{}', bio = '', avatar_url = NULL, verification_status = 'REJECTED', membership_status = 'NONE', chamber_id = NULL, updated_at = NOW() WHERE user_id = $1", [req.user.id]);
+    if (req.user.role === 'CHAMBER') await client.query("UPDATE chambers SET status = 'INACTIVE', avatar_url = NULL, updated_at = NOW() WHERE created_by = $1", [req.user.id]);
+  });
+  await audit(null, 'ACCOUNT_DEACTIVATED', 'USER', req.user.id);
+  res.json({ message: 'Профиль деактивирован. Номер телефона освобождён; договоры, отзывы и служебная история сохраняются в обезличенном виде.' });
+}));
+
 app.get('/api/admin/chambers/all', requireAuth, requireRole('ADMIN'), asyncRoute(async (_req, res) => {
   const result = await pool.query('SELECT * FROM chambers ORDER BY created_at DESC');
   res.json({ chambers: result.rows });
