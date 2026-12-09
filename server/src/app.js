@@ -146,7 +146,7 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
        SELECT COUNT(*) AS review_count, AVG(rating) AS average_rating
        FROM service_reviews WHERE subject_id = u.id
      ) rv ON TRUE
-     WHERE u.status = 'ACTIVE'
+     WHERE u.status = 'ACTIVE' AND u.role = 'CONSULTANT'
      ORDER BY average_rating DESC, review_count DESC, u.full_name`
   );
   res.json({ consultants: result.rows });
