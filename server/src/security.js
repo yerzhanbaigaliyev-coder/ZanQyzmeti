@@ -48,13 +48,13 @@ export async function requireVerifiedConsultant(req, res, next) {
     return res.status(403).json({ error: 'CONSULTANT_ONLY', message: 'Действие доступно консультантам.' });
   }
   const result = await pool.query(
-    'SELECT verification_status FROM consultant_profiles WHERE user_id = $1',
+    'SELECT verification_status, membership_status FROM consultant_profiles WHERE user_id = $1',
     [req.user.id]
   );
-  if (result.rows[0]?.verification_status !== 'VERIFIED') {
+  if (result.rows[0]?.verification_status !== 'VERIFIED' && result.rows[0]?.membership_status !== 'ACTIVE') {
     return res.status(403).json({
       error: 'CONSULTANT_NOT_VERIFIED',
-      message: 'Профиль консультанта ожидает проверки.'
+      message: 'Для доступа к заявкам необходимо подтверждение профессионального статуса или членства палатой.'
     });
   }
   return next();
