@@ -926,8 +926,12 @@ app.get('/api/consultant/complaints', requireAuth, requireRole('CONSULTANT'), as
   const result = await pool.query(
     `SELECT c.id, c.subject, c.description, c.status, c.consultant_response,
             c.consultant_response_at, c.response_due_at, c.created_at,
-            ch.name AS chamber_name
-     FROM complaints c JOIN chambers ch ON ch.id = c.chamber_id
+            ch.name AS chamber_name, client.full_name AS client_name,
+            consultant.full_name AS consultant_name, c.respondent_consultant_id
+     FROM complaints c
+     JOIN chambers ch ON ch.id = c.chamber_id
+     JOIN users client ON client.id = c.client_id
+     JOIN users consultant ON consultant.id = c.respondent_consultant_id
      WHERE c.respondent_consultant_id = $1 ORDER BY c.created_at DESC`,
     [req.user.id]
   );
