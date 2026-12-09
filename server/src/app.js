@@ -709,6 +709,60 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
   });
 }));
 
+app.post('/api/requests/:id/gratitude', requireAuth, requireRole('CLIENT'), asyncRoute(async (req,res) => {
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (message.length < 5 || message.length > 2000) {
+    return res.status(400).json({error:'INVALID_GRATITUDE',message:'Благодарность должна содержать от 5 до 2000 символов.'});
+  }
+  const relation = await pool.query(
+    `SELECT r.id AS request_id, r.assigned_consultant_id AS consultant_id,
+            cp.chamber_id, sc.status AS completion_status
+     FROM service_requests r
+     JOIN consultant_profiles cp ON cp.user_id=r.assigned_consultant_id
+     JOIN service_agreements sa ON sa.request_id=r.id
+     JOIN service_completions sc ON sc.agreement_id=sa.id
+     WHERE r.id=$1 AND r.client_id=$2
+     ORDER BY sc.created_at DESC LIMIT 1`,
+    [req.params.id,req.user.id]
+  );
+  const target=relation.rows[0];
+  if (!target || target.completion_status !== 'CONFIRMED') {
+    return res.status(403).json({error:'GRATITUDE_NOT_ALLOWED',message:'Благодарность можно оставить после подтверждения завершения заказа.'});
+  }
+  const result=await pool.query(
+    `INSERT INTO service_gratitudes(request_id,client_id,consultant_id,chamber_id,message)
+     VALUES($1,$2,$3,$4,$5)
+     ON CONFLICT(request_id,client_id) DO UPDATE SET message=EXCLUDED.message,updated_at=NOW()
+     RETURNING id,request_id,client_id,consultant_id,chamber_id,message,created_at`,
+    [target.request_id,req.user.id,target.consultant_id,target.chamber_id,message]
+  );
+  await pool.query(
+    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+     VALUES($1,'GRATITUDE_RECEIVED','Клиент поблагодарил вас','В вашем профиле появилась благодарность за выполненный заказ.','GRATITUDE',$2)`,
+    [target.consultant_id,result.rows[0].id]
+  );
+  if (target.chamber_id) {
+    await pool.query(
+      `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       SELECT u.id,'GRATITUDE_RECEIVED','Благодарность члену палаты',
+         'Клиент оставил благодарность вашему члену палаты.','GRATITUDE',$2
+       FROM users u WHERE u.role='CHAMBER' AND u.chamber_id=$1 AND u.status='ACTIVE'`,
+      [target.chamber_id,result.rows[0].id]
+    );
+  }
+  await audit(req.user.id,'SERVICE_GRATITUDE_CREATED','SERVICE_GRATITUDE',result.rows[0].id);
+  res.status(201).json({gratitude:result.rows[0],message:'Благодарность направлена юристу и его палате.'});
+}));
+
+app.get('/api/consultant/gratitudes', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+  const result=await pool.query(
+    `SELECT g.id,g.message,g.created_at,u.full_name AS client_name,r.title AS request_title
+     FROM service_gratitudes g JOIN users u ON u.id=g.client_id
+     JOIN service_requests r ON r.id=g.request_id
+     WHERE g.consultant_id=$1 ORDER BY g.created_at DESC`,[req.user.id]);
+  res.json({gratitudes:result.rows});
+}));
+
 app.get('/api/complaints/mine', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT c.id, c.subject, c.description, c.status, c.resolution,
@@ -803,6 +857,19 @@ app.get('/api/chamber/notifications', requireAuth, requireRole('CHAMBER'), async
      FROM app_notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`, [req.user.id]
   );
   res.json({ notifications: result.rows });
+}));
+
+app.get('/api/chamber/gratitudes', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
+  if (!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
+  const result=await pool.query(
+    `SELECT g.id,g.message,g.created_at,client.full_name AS client_name,
+            consultant.full_name AS consultant_name,r.title AS request_title
+     FROM service_gratitudes g
+     JOIN users client ON client.id=g.client_id
+     JOIN users consultant ON consultant.id=g.consultant_id
+     JOIN service_requests r ON r.id=g.request_id
+     WHERE g.chamber_id=$1 ORDER BY g.created_at DESC`,[req.user.chamber_id]);
+  res.json({gratitudes:result.rows});
 }));
 
 app.get('/api/chamber/complaints', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
@@ -1042,15 +1109,20 @@ app.post('/api/agreements/:id/review', requireAuth, asyncRoute(async (req, res) 
 app.get('/api/profiles/:id/reputation', requireAuth, asyncRoute(async (req, res) => {
   const user = await pool.query("SELECT id, full_name, role, avatar_url, status FROM users WHERE id = $1", [req.params.id]);
   if (!user.rows[0] || user.rows[0].status !== 'ACTIVE') return res.status(404).json({ error: 'PROFILE_NOT_FOUND' });
-  const [reviews, summary, complaintSummary] = await Promise.all([
+  const [reviews, summary, complaintSummary, gratitudes, gratitudeSummary] = await Promise.all([
     pool.query(`SELECT r.rating, r.comment, r.created_at, u.full_name AS reviewer_name, u.role AS reviewer_role
       FROM service_reviews r JOIN users u ON u.id = r.reviewer_id WHERE r.subject_id = $1 ORDER BY r.created_at DESC LIMIT 100`, [req.params.id]),
     pool.query('SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating),2),0) AS average FROM service_reviews WHERE subject_id = $1', [req.params.id]),
-    pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE respondent_consultant_id = $1", [req.params.id])
+    pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE respondent_consultant_id = $1", [req.params.id]),
+    pool.query(`SELECT g.message,g.created_at,u.full_name AS client_name
+      FROM service_gratitudes g JOIN users u ON u.id=g.client_id
+      WHERE g.consultant_id=$1 ORDER BY g.created_at DESC LIMIT 100`,[req.params.id]),
+    pool.query('SELECT COUNT(*)::int AS count FROM service_gratitudes WHERE consultant_id=$1',[req.params.id])
   ]);
   res.json({ profile: user.rows[0], rating: summary.rows[0], reviews: reviews.rows,
     complaint_count: complaintSummary.rows[0].count,
-    privacy_note: 'Содержание жалоб доступно только сторонам обращения и соответствующей палате.' });
+    gratitudes: gratitudes.rows, gratitude_count: gratitudeSummary.rows[0].count,
+    privacy_note: 'Содержание жалоб доступно только сторонам обращения и соответствующей палате. Благодарности публикуются отдельно.' });
 }));
 
 app.put('/api/profile/avatar', requireAuth, asyncRoute(async (req, res) => {
