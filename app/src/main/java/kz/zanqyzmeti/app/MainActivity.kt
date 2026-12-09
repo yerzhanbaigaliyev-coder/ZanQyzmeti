@@ -130,6 +130,7 @@ fun ZanQyzmetiApp() {
     var chatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
+    var gratitudeRequest by remember { mutableStateOf<JSONObject?>(null) }
     var createRequest by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -279,6 +280,7 @@ fun ZanQyzmetiApp() {
                             onPropose = { proposalRequest = it },
                             onOffers = ::loadProposals,
                             onComplaint = { complaintRequest = it },
+                            onGratitude = { gratitudeRequest = it },
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                             onComplete = { request -> ApiClient.call("POST", "/api/agreements/${request.optString("agreement_id")}/completion", JSONObject().put("completionNote", "Юрист отметил выполнение заказа. Просьба проверить результат и подтвердить завершение."), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
@@ -363,6 +365,17 @@ fun ZanQyzmetiApp() {
                     onSubmit = { body ->
                         ApiClient.call("POST", "/api/requests/${request.optString("id")}/proposals", body,
                             onSuccess = { proposalRequest = null; statusText = "Отклик отправлен."; reload() },
+                            onError = ::notifyError)
+                    }
+                )
+            }
+            gratitudeRequest?.let { request ->
+                GratitudeDialog(
+                    request = request,
+                    onDismiss = { gratitudeRequest = null },
+                    onSubmit = { message ->
+                        ApiClient.call("POST", "/api/requests/${request.optString("id")}/gratitude", JSONObject().put("message", message),
+                            onSuccess = { gratitudeRequest = null; statusText = it.optString("message"); reload() },
                             onError = ::notifyError)
                     }
                 )
@@ -540,6 +553,7 @@ private fun RequestsScreen(
     onPropose: (JSONObject) -> Unit,
     onOffers: (JSONObject) -> Unit,
     onComplaint: (JSONObject) -> Unit,
+    onGratitude: (JSONObject) -> Unit,
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
     onConfirmCompletion: (JSONObject) -> Unit,
@@ -571,6 +585,7 @@ private fun RequestsScreen(
                         onPropose = { onPropose(item) },
                         onOffers = { onOffers(item) },
                         onComplaint = { onComplaint(item) },
+                        onGratitude = { onGratitude(item) },
                         onChat = { onChat(item) },
                         onComplete = { onComplete(item) },
                         onConfirmCompletion = { onConfirmCompletion(item) }
@@ -588,6 +603,7 @@ private fun RequestCard(
     onPropose: () -> Unit,
     onOffers: () -> Unit,
     onComplaint: () -> Unit,
+    onGratitude: () -> Unit,
     onChat: () -> Unit,
     onComplete: () -> Unit,
     onConfirmCompletion: () -> Unit
@@ -624,6 +640,8 @@ private fun RequestCard(
                         OutlinedButton(onClick = onComplaint, modifier = Modifier.weight(1f)) { Text("Жалоба") }
                         if (item.optString("completion_status") == "PENDING") {
                             OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.weight(1f)) { Text("Подтвердить завершение") }
+                        } else if (item.optString("completion_status") == "CONFIRMED") {
+                            OutlinedButton(onClick = onGratitude, modifier = Modifier.weight(1f)) { Text("Поблагодарить") }
                         }
                     }
                 }
@@ -947,6 +965,30 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
         confirmButton = {
             Button(onClick = { onSubmit(JSONObject().put("price", price.toLong()).put("message", message)) },
                 enabled = price.toLongOrNull() != null && message.trim().length >= 5) { Text("Отправить отклик") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
+private fun GratitudeDialog(
+    request: JSONObject,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    var message by remember { mutableStateOf("Благодарю за качественную юридическую помощь, ответственное отношение и выполненную работу.") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Благодарность юристу") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
+                Text("Благодарность будет опубликована отдельно от жалоб и направлена юристу и его палате.", color = Color.Gray, fontSize = 12.sp)
+                OutlinedTextField(message, { message = it }, label = { Text("Текст благодарности") }, minLines = 4, maxLines = 6)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSubmit(message.trim()) }, enabled = message.trim().length >= 5) { Text("Отправить благодарность") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
