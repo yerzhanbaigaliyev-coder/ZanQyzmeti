@@ -516,8 +516,13 @@ app.post('/api/complaints', requireAuth, requireRole('CLIENT'), asyncRoute(async
     return res.status(409).json({ error: 'NO_CHAMBER', message: 'Для консультанта не подтверждена палата.' });
   }
   const result = await pool.query(
-    `INSERT INTO complaints(client_id, respondent_consultant_id, chamber_id, request_id, subject, description)
-     VALUES($1,$2,$3,$4,$5,$6) RETURNING id, chamber_id, status, created_at`,
+    `INSERT INTO complaints(client_id, respondent_consultant_id, chamber_id, request_id, subject, description, response_due_at)
+     SELECT $1,$2,$3,$4,$5,$6,
+       CASE WHEN ch.complaint_review_days IS NOT NULL
+         THEN NOW() + (ch.complaint_review_days * INTERVAL '1 day')
+         ELSE NULL END
+     FROM chambers ch WHERE ch.id = $3
+     RETURNING id, chamber_id, status, created_at, response_due_at`,
     [req.user.id, data.respondentConsultantId, target.chamber_id, data.requestId, data.subject, data.description]
   );
   await pool.query(
