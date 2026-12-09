@@ -98,7 +98,7 @@ app.post('/api/auth/login', authLimiter, asyncRoute(async (req, res) => {
 app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, u.phone, u.role, u.status, u.chamber_id,
-            cp.verification_status, cp.registration_number, cp.region,
+            cp.verification_status, cp.membership_status, cp.chamber_id AS consultant_chamber_id, cp.registration_number, cp.region,
             cp.experience_years, cp.specialties, cp.bio
      FROM users u LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
      WHERE u.id = $1`,
@@ -144,7 +144,7 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRout
 
 app.get('/api/chambers', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT id, name, region, phone, email, registry_number, registry_verified,
+    `SELECT id, name, region, phone, email, registry_number, registry_verified, status,
             registry_source, registry_checked_at
      FROM chambers WHERE status <> 'INACTIVE' ORDER BY name`
   );
@@ -360,10 +360,10 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
   }
   if (req.user.role === 'CONSULTANT') {
     const profile = await pool.query(
-      'SELECT verification_status FROM consultant_profiles WHERE user_id = $1', [req.user.id]
+      'SELECT verification_status, membership_status FROM consultant_profiles WHERE user_id = $1', [req.user.id]
     );
-    if (profile.rows[0]?.verification_status !== 'VERIFIED') {
-      return res.json({ requests: [], notice: 'Профиль ожидает проверки. После подтверждения появятся заявки.' });
+    if (profile.rows[0]?.verification_status !== 'VERIFIED' && profile.rows[0]?.membership_status !== 'ACTIVE') {
+      return res.json({ requests: [], notice: 'Подайте заявку в палату и дождитесь подтверждения членства либо пройдите проверку профессионального статуса.' });
     }
     const result = await pool.query(
       `SELECT r.id, r.title, r.description, r.category, r.budget_min, r.budget_max,
