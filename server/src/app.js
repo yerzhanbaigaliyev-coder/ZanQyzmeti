@@ -510,19 +510,28 @@ app.post('/api/requests', requireAuth, requireRole('CLIENT'), asyncRoute(async (
 app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
   if (req.user.role === 'CLIENT') {
     const result = await pool.query(
-      `SELECT r.*, (SELECT COUNT(*) FROM proposals p WHERE p.request_id = r.id) AS proposals_count
-       FROM service_requests r WHERE r.client_id = $1 ORDER BY r.created_at DESC`,
+      `SELECT r.*, (SELECT COUNT(*) FROM proposals p WHERE p.request_id = r.id) AS proposals_count,
+         sa.id AS agreement_id, sa.status AS agreement_status,
+         sc.id AS completion_id, sc.status AS completion_status
+       FROM service_requests r
+       LEFT JOIN service_agreements sa ON sa.request_id=r.id
+       LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       WHERE r.client_id = $1 ORDER BY r.created_at DESC`,
       [req.user.id]
     );
     return res.json({ requests: result.rows });
   }
   if (req.user.role === 'CONSULTANT') {
     const result = await pool.query(
-      `SELECT r.id, r.title, r.description, r.category, r.budget_min, r.budget_max,
+      `SELECT r.id, r.client_id, r.assigned_consultant_id, r.title, r.description, r.category, r.budget_min, r.budget_max,
               r.region, r.service_format, r.status, r.created_at,
-              EXISTS(SELECT 1 FROM proposals p WHERE p.request_id = r.id AND p.consultant_id = $1) AS my_proposal
+              EXISTS(SELECT 1 FROM proposals p WHERE p.request_id = r.id AND p.consultant_id = $1) AS my_proposal,
+              sa.id AS agreement_id, sa.status AS agreement_status,
+              sc.id AS completion_id, sc.status AS completion_status
        FROM service_requests r
-       WHERE r.status = 'OPEN' OR (r.status = 'ASSIGNED' AND r.assigned_consultant_id = $1)
+       LEFT JOIN service_agreements sa ON sa.request_id=r.id
+       LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       WHERE r.status = 'OPEN' OR (r.status IN ('ASSIGNED','CLOSED') AND r.assigned_consultant_id = $1)
        ORDER BY r.created_at DESC LIMIT 100`,
       [req.user.id]
     );
