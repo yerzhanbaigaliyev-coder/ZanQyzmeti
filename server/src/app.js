@@ -561,7 +561,7 @@ app.get('/api/consultants/me/chamber-membership', requireAuth, requireRole('CONS
 
 app.put('/api/chamber/memberships/:id/dues', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
   if (!req.user.chamber_id) return res.status(403).json({error:'CHAMBER_NOT_LINKED'});
-  const amount = req.body?.amount === null || req.body?.amount === '' ? null : Number(req.body?.amount);
+  const amount = req.body?.amount === undefined || req.body?.amount === null || req.body?.amount === '' ? null : Number(req.body?.amount);
   const dueDate = typeof req.body?.nextDueDate === 'string' ? req.body.nextDueDate : null;
   if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 1000000000))
     return res.status(400).json({error:'INVALID_DUES_AMOUNT',message:'Укажите корректную сумму взноса.'});
