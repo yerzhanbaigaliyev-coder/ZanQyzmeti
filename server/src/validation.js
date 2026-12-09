@@ -27,7 +27,10 @@ export const profileSchema = z.object({
   region: z.string().trim().max(160).optional(),
   experienceYears: z.number().int().min(0).max(60).optional(),
   specialties: z.array(z.string().trim().min(2).max(80)).max(20).optional(),
-  bio: z.string().trim().max(3000).optional()
+  bio: z.string().trim().max(3000).optional(),
+  officeAddress: z.string().trim().max(300).optional(),
+  serviceIdNumber: z.string().trim().max(100).optional(),
+  publicStatus: z.enum(['AVAILABLE', 'BUSY', 'UNAVAILABLE']).optional()
 });
 
 export const requestSchema = z.object({
