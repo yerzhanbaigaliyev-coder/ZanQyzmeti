@@ -774,6 +774,7 @@ private fun ProfileScreen(
                     Text("Роль: ${roleLabel(role)}", color = Blue)
                     if (role == "CONSULTANT") {
                         Text("Проверка: ${user.optString("verification_status", "PENDING")}", color = Red, fontSize = 12.sp)
+                        Text("Членство в палате: ${user.optString("membership_status", "NONE")}", color = Blue, fontSize = 12.sp)
                     }
                 }
             }
