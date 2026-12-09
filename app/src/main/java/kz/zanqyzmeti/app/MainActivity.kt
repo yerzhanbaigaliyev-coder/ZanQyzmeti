@@ -1131,11 +1131,11 @@ private fun ChambersScreen(
                     if (profile != null) Text("Статус профиля: "+statusLabel(profile.optString("status","активен")) )
                     Divider()
                     Text("Рейтинг и отзывы", color = Navy, fontWeight = FontWeight.Bold)
-                    Text("Средняя оценка: "+(rating?.optString("average") ?: "нет оценок")+" · отзывов: "+(rating?.optInt("count") ?: 0))
+                    Text("Средняя оценка: "+(rating?.optString("average") ?: "нет оценок")+"/10 · отзывов: "+(rating?.optInt("count") ?: 0))
                     Text("Жалоб, зарегистрированных палатой: "+(details?.optInt("complaint_count") ?: relatedComplaints.size))
                     Text("Благодарностей: "+(details?.optInt("gratitude_count") ?: thanks.size))
                     reviews.forEach { review ->
-                        Text("Оценка: "+review.optInt("rating")+" / 5 · "+review.optString("reviewer_name"), color = Blue, fontSize = 12.sp)
+                        Text("Оценка: "+review.optInt("rating")+" / 10 · "+review.optString("reviewer_name"), color = Blue, fontSize = 12.sp)
                         if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), fontSize = 12.sp)
                     }
                     if (relatedComplaints.isNotEmpty()) {
@@ -1190,6 +1190,8 @@ private fun ProfileScreen(
     var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
     var documents by remember { mutableStateOf(emptyList<JSONObject>()) }
     var receivedGratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var ownRating by remember { mutableStateOf<JSONObject?>(null) }
+    var ownReviews by remember { mutableStateOf(emptyList<JSONObject>()) }
     val context = LocalContext.current
     LaunchedEffect(user.optString("id"), user.optString("chamber_id")) {
         ApiClient.call("GET", "/api/my/documents", onSuccess = {
@@ -1198,6 +1200,8 @@ private fun ProfileScreen(
         if (role == "CONSULTANT") {
             ApiClient.call("GET", "/api/profiles/${user.optString("id")}/reputation", onSuccess = {
                 receivedGratitudes = it.optJSONArray("gratitudes").objects()
+                ownRating = it.optJSONObject("rating")
+                ownReviews = it.optJSONArray("reviews").objects()
             }, onError = {})
         }
     }
@@ -1337,6 +1341,17 @@ private fun ProfileScreen(
             }
         }
         if (role == "CONSULTANT") {
+            item {
+                Text("Мой рейтинг", color = Navy, fontWeight = FontWeight.Bold)
+                val average = ownRating?.optDouble("average", 0.0) ?: 0.0
+                val stars = ((average / 2.0) + 0.5).toInt().coerceIn(0,5)
+                Text(String.format(Locale.US, "%.1f/10", average) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold)
+                Text("Количество оценок: ${ownRating?.optInt("count") ?: 0}", color = Color.Gray, fontSize = 11.sp)
+                ownReviews.take(10).forEach { review ->
+                    Text("${review.optInt("rating")}/10 · ${review.optString("reviewer_name")}", color = Blue, fontSize = 12.sp)
+                    if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), color = Color.DarkGray, fontSize = 12.sp)
+                }
+            }
             item {
                 Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
                 if (receivedGratitudes.isEmpty()) Text("Пока нет благодарностей.", color = Color.Gray, fontSize = 12.sp)
