@@ -373,7 +373,7 @@ fun ZanQyzmetiApp() {
             chatRequest?.let { request ->
                 ChatDialog(request = request, user = user!!, messages = chatMessages,
                     onRefresh = { ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
-                    onSend = { message -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { chatMessages = chatMessages + it.optJSONObject("message"); }, onError = ::notifyError) },
+                    onSend = { message -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
                     onDismiss = { chatRequest = null })
             }
             selectedRequest?.let { request ->
