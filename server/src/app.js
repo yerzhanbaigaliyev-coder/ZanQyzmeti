@@ -15,7 +15,7 @@ import { config } from './config.js';
 import { saveProfileDocument, createDocumentSignedUrl, deleteStoredDocument } from './documentStorage.js';
 import { generateLegalConsultation } from './aiConsultation.js';
 import { sendPushToUser } from './firebasePush.js';
-import { createFreedomPayCheckout, createProviderOrderId, verifyFreedomPaySignature, parseFreedomPayXml, paymentResultXml, freedomPayEnabled } from './freedomPay.js';
+import { createFreedomPayCheckout, createProviderOrderId, getFreedomPayPaymentStatus, verifyFreedomPaySignature, parseFreedomPayXml, paymentResultXml, freedomPayEnabled } from './freedomPay.js';
 
 const app = express();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -2079,8 +2079,72 @@ app.get('/api/payments/requests/:id', requireAuth, asyncRoute(async (req,res) =>
   if(!request || ![request.client_id,request.assigned_consultant_id].includes(req.user.id)) {
     return res.status(404).json({error:'PAYMENT_NOT_FOUND'});
   }
+
+  const pending=await pool.query(
+    "SELECT id,provider_order_id,amount,currency FROM service_payments WHERE request_id=$1 AND status='PENDING' ORDER BY created_at DESC LIMIT 3",
+    [req.params.id]
+  );
+  if(freedomPayEnabled()) {
+    for(const payment of pending.rows) {
+      try {
+        const provider=await getFreedomPayPaymentStatus(payment.provider_order_id);
+        if(!provider || provider.orderId!==payment.provider_order_id ||
+           provider.amount===null || Math.abs(provider.amount-Number(payment.amount))>0.009 ||
+           provider.currency!==payment.currency) continue;
+
+        const clearing=Number(provider.clearingAmount ?? 0);
+        const netCaptured=clearing+Number(provider.refundAmount || 0);
+        let newStatus='PENDING';
+        if(provider.paymentStatus==='error') newStatus='FAILED';
+        else if(provider.paymentStatus==='success' && provider.captured && netCaptured>=Number(payment.amount)-0.009) {
+          newStatus=Number(provider.refundAmount || 0)<=-Number(payment.amount)+0.009
+            ? 'REFUNDED'
+            : Number(provider.refundAmount || 0)<0 ? 'PARTIALLY_REFUNDED' : 'SUCCEEDED';
+        }
+        if(newStatus!=='PENDING' || provider.paymentStatus==='success') {
+          const updated=await pool.query(
+            `UPDATE service_payments
+             SET status=$2,provider_payment_id=COALESCE($3,provider_payment_id),
+                 provider_status=$4,clearing_amount=$5,refund_amount=$6,
+                 provider_result=$7,paid_at=CASE WHEN $2 IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED') THEN COALESCE(paid_at,NOW()) ELSE paid_at END,
+                 updated_at=NOW()
+             WHERE id=$1 AND status='PENDING'
+             RETURNING id,request_id,client_id,professional_id,status`,
+            [payment.id,newStatus,provider.paymentId,provider.paymentStatus,clearing,
+             Number(provider.refundAmount || 0),JSON.stringify({
+               orderId:provider.orderId,paymentId:provider.paymentId,paymentStatus:provider.paymentStatus,
+               captured:provider.captured,amount:provider.amount,currency:provider.currency,
+               clearingAmount:provider.clearingAmount,refundAmount:provider.refundAmount,
+               testingMode:provider.testingMode
+             })]
+          );
+          if(updated.rows[0] && newStatus!=='PENDING') {
+            const title=newStatus==='SUCCEEDED'?'Оплата подтверждена':
+              newStatus==='REFUNDED'?'Платёж возвращён':
+              newStatus==='PARTIALLY_REFUNDED'?'Частичный возврат':'Платёж не прошёл';
+            const note=newStatus==='SUCCEEDED'?'Средства успешно списаны и подтверждены Freedom Pay.':
+              newStatus==='REFUNDED'?'Провайдер подтвердил возврат платежа.':
+              newStatus==='PARTIALLY_REFUNDED'?'Провайдер подтвердил частичный возврат.':
+              'Провайдер сообщил, что платёж не завершён.';
+            for(const userId of [updated.rows[0].client_id,updated.rows[0].professional_id]) {
+              await pool.query(
+                `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+                 VALUES($1,'SERVICE_PAYMENT_STATUS',$2,$3,'SERVICE_REQUEST',$4)`,
+                [userId,title,note,updated.rows[0].request_id]
+              );
+            }
+            await audit(null,'SERVICE_PAYMENT_STATUS_RECONCILED','SERVICE_PAYMENT',payment.id,{status:newStatus});
+          }
+        }
+      } catch(error) {
+        console.error('Freedom Pay status reconciliation failed:',error.message);
+      }
+    }
+  }
+
   const result=await pool.query(
-    `SELECT id,amount,currency,status,provider_payment_id,created_at,paid_at
+    `SELECT id,amount,currency,status,provider_payment_id,provider_status,
+            clearing_amount,refund_amount,created_at,paid_at
      FROM service_payments WHERE request_id=$1 ORDER BY created_at DESC LIMIT 10`,
     [req.params.id]
   );
@@ -2102,20 +2166,30 @@ app.post('/api/payments/freedompay/result', asyncRoute(async (req,res) => {
   );
   const item=payment.rows[0];
   if(!item) return res.status(404).type('application/xml').send(paymentResultXml('rejected'));
-  if(Number(item.amount)!==amount || item.currency!==currency) {
+  if(!Number.isFinite(amount) || Math.abs(Number(item.amount)-amount)>0.009 || item.currency!==currency) {
     return res.status(403).type('application/xml').send(paymentResultXml('rejected'));
   }
   if(item.status!=='PENDING') return res.type('application/xml').send(paymentResultXml('ok'));
-  const status=result==='1'?'SUCCEEDED':'FAILED';
+
+  const captured=String(body.pg_captured||'')==='1';
+  const status=result==='0'?'FAILED':result==='1'&&captured?'SUCCEEDED':'PENDING';
+  const safeProviderResult={
+    orderId,paymentId:body.pg_payment_id||null,amount,currency,result,
+    captured,paidAt:body.pg_payment_date||null,paymentMethod:body.pg_payment_method||null,
+    testingMode:String(body.pg_testing_mode||'')==='1'
+  };
   const updated=await pool.query(
     `UPDATE service_payments
      SET status=$2,provider_payment_id=COALESCE($3,provider_payment_id),
-         provider_result=$4,paid_at=CASE WHEN $2='SUCCEEDED' THEN NOW() ELSE NULL END,updated_at=NOW()
-     WHERE id=$1 AND status='PENDING' RETURNING id,request_id,client_id,professional_id`,
-    [item.id,status,body.pg_payment_id||null,JSON.stringify(body)]
+         provider_status=$4,clearing_amount=CASE WHEN $5 THEN $6 ELSE clearing_amount END,
+         provider_result=$7,paid_at=CASE WHEN $2='SUCCEEDED' THEN NOW() ELSE paid_at END,
+         updated_at=NOW()
+     WHERE id=$1 AND status='PENDING'
+     RETURNING id,request_id,client_id,professional_id,status`,
+    [item.id,status,body.pg_payment_id||null,result,captured,captured?amount:null,JSON.stringify(safeProviderResult)]
   );
   if(updated.rows[0] && status==='SUCCEEDED') {
-    const note='Оплата по заявке успешно подтверждена платёжным провайдером.';
+    const note='Списание средств подтверждено платёжным провайдером.';
     for(const userId of [updated.rows[0].client_id,updated.rows[0].professional_id]) {
       await pool.query(
         `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
@@ -2124,6 +2198,8 @@ app.post('/api/payments/freedompay/result', asyncRoute(async (req,res) => {
       );
     }
     await audit(null,'SERVICE_PAYMENT_SUCCEEDED','SERVICE_PAYMENT',item.id,{providerPaymentId:body.pg_payment_id||null});
+  } else if(updated.rows[0] && status==='FAILED') {
+    await audit(null,'SERVICE_PAYMENT_FAILED','SERVICE_PAYMENT',item.id,{providerPaymentId:body.pg_payment_id||null});
   }
   res.type('application/xml').send(paymentResultXml('ok'));
 }));
