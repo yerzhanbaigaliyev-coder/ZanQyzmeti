@@ -52,10 +52,11 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 
-private val Navy = Color(0xFF17365D)
-private val Blue = Color(0xFF2874B2)
-private val Pale = Color(0xFFF3F6FA)
-private val Red = Color(0xFFC43D45)
+private val Navy = Color(0xFF0D2B5B)
+private val Blue = Color(0xFF1769C2)
+private val Pale = Color(0xFFF4F7FC)
+private val Red = Color(0xFFE32636)
+private val SoftBlue = Color(0xFFE8F1FF)
 
 private fun isoDate(daysAhead: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
     timeZone = TimeZone.getTimeZone("UTC")
@@ -392,33 +393,41 @@ fun ZanQyzmetiApp() {
                 containerColor = Pale,
                 topBar = {
                     Row(
-                        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 18.dp, vertical = 16.dp),
+                        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 16.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                            Text("Платформа юридических услуг", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                        Box(
+                            Modifier.size(38.dp).background(Color.White.copy(alpha = .14f), RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Gavel, contentDescription = "Закон", tint = Color.White, modifier = Modifier.size(23.dp))
                         }
-                        Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Заң Қызметі", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("Надёжная юридическая помощь", color = Color.White.copy(alpha = .82f), fontSize = 10.sp)
+                        }
+                        Surface(color = Color.White.copy(alpha = .14f), shape = RoundedCornerShape(20.dp)) {
+                            Text(roleLabel(user!!.optString("role")), color = Color.White, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
                     }
                 },
                 bottomBar = {
-                    NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Консультанты", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Консультанты", "Жалобы", "Палаты", "Профиль")).forEach { item ->
+                    NavigationBar(containerColor = Color.White, tonalElevation = 8.dp) {
+                        listOf("Главная", "Заявки", "Консультанты", "Ещё", "Профиль").forEach { item ->
                             NavigationBarItem(
-                                selected = tab == item,
+                                selected = tab == item || (tab in listOf("Жалобы", "Палаты", "Консультации", "Помощник", "База знаний") && item == "Ещё"),
                                 onClick = { tab = item; statusText = "" },
                                 icon = {
                                     Icon(when (item) {
                                         "Заявки" -> Icons.Default.Assignment
-                                        "Палаты" -> Icons.Default.AccountBalance
-                                        "Жалобы" -> Icons.Default.Assignment
                                         "Консультанты" -> Icons.Default.Person
                                         "Профиль" -> Icons.Default.Person
+                                        "Ещё" -> Icons.Default.Assignment
                                         else -> Icons.Default.Home
                                     }, contentDescription = item)
                                 },
-                                label = { Text(item) }
+                                label = { Text(item, maxLines = 1) }
                             )
                         }
                     }
@@ -478,6 +487,10 @@ fun ZanQyzmetiApp() {
                             busy = busy
                         )
                         "Консультанты" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
+                        "Ещё" -> MoreScreen(
+                            role = user!!.optString("role"),
+                            onNavigate = { destination -> tab = destination; statusText = "" }
+                        )
                         "Жалобы" -> ComplaintsScreen(
                             role = user!!.optString("role"), complaints = complaints,
                             onRefresh = ::reload,
@@ -726,6 +739,52 @@ fun ZanQyzmetiApp() {
                             onError = ::notifyError)
                     }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
+    val entries = buildList {
+        add(Triple("Жалобы", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
+        add(Triple("Палаты", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
+        if (role in listOf("CLIENT", "CONSULTANT")) {
+            add(Triple("Консультации", "Запись на встречу и управление расписанием", Icons.Default.Assignment))
+        }
+        add(Triple("Помощник", "Предварительно определить правовую тему и список документов", Icons.Default.Gavel))
+        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.Gavel))
+    }
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Дополнительные разделы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Выберите функцию — каждая карточка открывает соответствующий рабочий раздел.", color = Color.Gray, fontSize = 12.sp)
+        entries.forEach { (title, description, icon) ->
+            Card(
+                onClick = { onNavigate(title) },
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(42.dp).background(SoftBlue, RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(icon, contentDescription = null, tint = Blue)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(title, color = Navy, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(description, color = Color.Gray, fontSize = 11.sp)
+                    }
+                    Text("›", color = Red, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
