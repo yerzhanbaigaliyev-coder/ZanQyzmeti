@@ -44,8 +44,8 @@ export function requireRole(...roles) {
 }
 
 export async function requireVerifiedConsultant(req, res, next) {
-  if (req.user?.role !== 'CONSULTANT') {
-    return res.status(403).json({ error: 'CONSULTANT_ONLY', message: 'Действие доступно консультантам.' });
+  if (!['CONSULTANT', 'ADVOCATE'].includes(req.user?.role)) {
+    return res.status(403).json({ error: 'PROFESSIONAL_ONLY', message: 'Действие доступно юридическим консультантам и адвокатам.' });
   }
   try {
     const result = await pool.query(
