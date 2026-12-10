@@ -1232,7 +1232,7 @@ private fun AssistantScreen(
                 val assistant = message.optString("role") == "ASSISTANT"
                 Column(
                     Modifier.fillMaxWidth(if (assistant) 1f else .92f)
-                        .align(if (assistant) Alignment.Start else Alignment.End)
+                        .wrapContentWidth(if (assistant) Alignment.Start else Alignment.End)
                         .background(if (assistant) Color.White else SoftBlue, RoundedCornerShape(16.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -1734,6 +1734,7 @@ private fun RequestsScreen(
                         onReview = { onReview(item) },
                         onCreateAgreement = { onCreateAgreement(item) },
                         onAcceptAgreement = { onAcceptAgreement(item) },
+                        onPay = { onPay(item) },
                         onViewDocuments = { onViewDocuments(item) },
                         onChat = { onChat(item) },
                         onComplete = { onComplete(item) },
