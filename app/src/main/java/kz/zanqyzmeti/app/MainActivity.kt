@@ -577,6 +577,18 @@ fun ZanQyzmetiApp() {
                                 assistantMessages = emptyList()
                                 statusText = ""
                             },
+                            onDeleteConversation = { id ->
+                                ApiClient.call("DELETE", "/api/assistant/conversations/$id", JSONObject(),
+                                    onSuccess = {
+                                        aiConversations = aiConversations.filterNot { it.optString("id") == id }
+                                        if (assistantConversationId == id) {
+                                            assistantConversationId = ""
+                                            assistantMessages = emptyList()
+                                        }
+                                        statusText = it.optString("message")
+                                    }, onError = ::notifyError
+                                )
+                            },
                             onAsk = { question ->
                                 busy = true
                                 val body = JSONObject()
@@ -1194,6 +1206,7 @@ private fun AssistantScreen(
     busy: Boolean,
     onOpenConversation: (String) -> Unit,
     onNewConversation: () -> Unit,
+    onDeleteConversation: (String) -> Unit,
     onAsk: (String) -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
@@ -1218,13 +1231,22 @@ private fun AssistantScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 items(conversations, key = { it.optString("id") }) { item ->
-                    val selected = item.optString("id") == conversationId
-                    TextButton(
-                        onClick = { onOpenConversation(item.optString("id")) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Blue else Color.DarkGray)
+                    val id = item.optString("id")
+                    val selected = id == conversationId
+                    Row(
+                        Modifier.fillMaxWidth().background(if (selected) SoftBlue else Color.Transparent, RoundedCornerShape(12.dp)),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(item.optString("title", "Консультация"), maxLines = 1)
+                        TextButton(
+                            onClick = { onOpenConversation(id) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Blue else Color.DarkGray)
+                        ) {
+                            Text(item.optString("title", "Консультация"), maxLines = 1)
+                        }
+                        IconButton(onClick = { onDeleteConversation(id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Удалить диалог", tint = Red)
+                        }
                     }
                 }
             }
