@@ -333,6 +333,26 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(chamberDecision.status, 200);
   assert.equal(chamberDecision.body.membership.status, 'ACTIVE');
 
+  // A professional can leave one chamber and apply to another without creating a new account.
+  const leftChamber = await api('/api/consultants/me/chamber-membership/leave', 'POST', {}, independentConsultantToken);
+  assert.equal(leftChamber.status, 200);
+  const profileAfterLeaving = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
+  assert.equal(profileAfterLeaving.body.user.membership_status, 'NONE');
+  assert.equal(profileAfterLeaving.body.user.consultant_chamber_id, null);
+
+  const movedMembershipRequest = await api('/api/consultants/me/chamber-request', 'POST', {
+    chamberId
+  }, independentConsultantToken);
+  assert.equal(movedMembershipRequest.status, 201);
+  const movedMembershipAccepted = await api('/api/chamber/memberships/' + movedMembershipRequest.body.membership.id, 'PATCH', {
+    decision: 'ACCEPT',
+    note: 'Transfer from another chamber.'
+  }, chamberToken);
+  assert.equal(movedMembershipAccepted.status, 200);
+  const profileAfterSwitch = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
+  assert.equal(profileAfterSwitch.body.user.membership_status, 'ACTIVE');
+  assert.equal(profileAfterSwitch.body.user.consultant_chamber_id, chamberId);
+
   const consultantMe = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
   assert.equal(consultantMe.status, 200);
   assert.equal(consultantMe.body.user.membership_status, 'ACTIVE');
