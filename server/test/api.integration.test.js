@@ -107,17 +107,49 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(chamberVerified.status, 200);
   assert.equal(chamberVerified.body.chamber.registry_verified, true);
 
-  const linked = await api('/api/admin/consultants/' + consultantId + '/chamber', 'PUT', {
+  const chamberPhone = '+7704' + suffix;
+  const chamberPassword = 'CI-chamber-password-123';
+  const chamberAccount = await api('/api/admin/chamber-users', 'POST', {
+    fullName: 'CI Test Chamber Representative',
+    phone: chamberPhone,
+    password: chamberPassword,
     chamberId
   }, adminToken);
-  assert.equal(linked.status, 200);
+  assert.equal(chamberAccount.status, 201);
+  const chamberLogin = await api('/api/auth/login', 'POST', {
+    phone: chamberPhone,
+    password: chamberPassword
+  });
+  assert.equal(chamberLogin.status, 200);
+  const chamberToken = chamberLogin.body.token;
 
-  const verified = await api('/api/admin/consultants/' + consultantId + '/verify', 'POST', {
+  const membershipRequest = await api('/api/consultants/me/chamber-request', 'POST', {
+    chamberId
+  }, consultantToken);
+  assert.equal(membershipRequest.status, 201);
+  const membershipId = membershipRequest.body.membership.id;
+
+  const membershipAccepted = await api('/api/chamber/memberships/' + membershipId, 'PATCH', {
+    decision: 'ACCEPT'
+  }, chamberToken);
+  assert.equal(membershipAccepted.status, 200);
+
+  const reviewQueue = await api('/api/chamber/consultants/verification', 'GET', undefined, chamberToken);
+  assert.equal(reviewQueue.status, 200);
+  assert.ok(reviewQueue.body.consultants.some((item) => item.id === consultantId));
+
+  const verified = await api('/api/chamber/consultants/' + consultantId + '/verification', 'PATCH', {
     status: 'VERIFIED',
-    note: 'CI test fixture'
-  }, adminToken);
+    note: 'CI test chamber review'
+  }, chamberToken);
   assert.equal(verified.status, 200);
   assert.equal(verified.body.profile.verification_status, 'VERIFIED');
+
+  const forbiddenAdminVerification = await api('/api/admin/consultants/' + consultantId + '/verify', 'POST', {
+    status: 'REJECTED',
+    note: 'This route must no longer exist'
+  }, adminToken);
+  assert.equal(forbiddenAdminVerification.status, 404);
 
   const requestCreated = await api('/api/requests', 'POST', {
     title: 'Review of a service agreement',
