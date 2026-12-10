@@ -2081,7 +2081,7 @@ app.get('/api/payments/requests/:id', requireAuth, asyncRoute(async (req,res) =>
   }
 
   const pending=await pool.query(
-    "SELECT id,provider_order_id,amount,currency FROM service_payments WHERE request_id=$1 AND status='PENDING' ORDER BY created_at DESC LIMIT 3",
+    "SELECT id,provider_order_id,amount,currency,status FROM service_payments WHERE request_id=$1 AND status IN ('PENDING','SUCCEEDED','PARTIALLY_REFUNDED') ORDER BY created_at DESC LIMIT 3",
     [req.params.id]
   );
   if(freedomPayEnabled()) {
@@ -2094,31 +2094,34 @@ app.get('/api/payments/requests/:id', requireAuth, asyncRoute(async (req,res) =>
 
         const clearing=Number(provider.clearingAmount ?? 0);
         const netCaptured=clearing+Number(provider.refundAmount || 0);
-        let newStatus='PENDING';
-        if(provider.paymentStatus==='error') newStatus='FAILED';
-        else if(provider.paymentStatus==='success' && provider.captured && netCaptured>=Number(payment.amount)-0.009) {
-          newStatus=Number(provider.refundAmount || 0)<=-Number(payment.amount)+0.009
-            ? 'REFUNDED'
-            : Number(provider.refundAmount || 0)<0 ? 'PARTIALLY_REFUNDED' : 'SUCCEEDED';
+        let newStatus=payment.status;
+        const refund=Number(provider.refundAmount || 0);
+        const revoked=Number(provider.revokedAmount || 0);
+        if(provider.paymentStatus==='error' && payment.status==='PENDING') newStatus='FAILED';
+        else if(provider.paymentStatus==='success' && provider.captured) {
+          if(refund<=-Number(payment.amount)+0.009) newStatus='REFUNDED';
+          else if(refund<0) newStatus='PARTIALLY_REFUNDED';
+          else if(netCaptured>=Number(payment.amount)-0.009) newStatus='SUCCEEDED';
+          else if(revoked<0) newStatus='PENDING';
         }
-        if(newStatus!=='PENDING' || provider.paymentStatus==='success') {
+        if(newStatus!==payment.status || provider.paymentStatus==='success') {
           const updated=await pool.query(
             `UPDATE service_payments
              SET status=$2,provider_payment_id=COALESCE($3,provider_payment_id),
                  provider_status=$4,clearing_amount=$5,refund_amount=$6,
                  provider_result=$7,paid_at=CASE WHEN $2 IN ('SUCCEEDED','PARTIALLY_REFUNDED','REFUNDED') THEN COALESCE(paid_at,NOW()) ELSE paid_at END,
                  updated_at=NOW()
-             WHERE id=$1 AND status='PENDING'
+             WHERE id=$1 AND status IN ('PENDING','SUCCEEDED','PARTIALLY_REFUNDED')
              RETURNING id,request_id,client_id,professional_id,status`,
             [payment.id,newStatus,provider.paymentId,provider.paymentStatus,clearing,
-             Number(provider.refundAmount || 0),JSON.stringify({
+             refund,JSON.stringify({
                orderId:provider.orderId,paymentId:provider.paymentId,paymentStatus:provider.paymentStatus,
                captured:provider.captured,amount:provider.amount,currency:provider.currency,
                clearingAmount:provider.clearingAmount,refundAmount:provider.refundAmount,
-               testingMode:provider.testingMode
+               revokedAmount:provider.revokedAmount,testingMode:provider.testingMode
              })]
           );
-          if(updated.rows[0] && newStatus!=='PENDING') {
+          if(updated.rows[0] && newStatus!==payment.status) {
             const title=newStatus==='SUCCEEDED'?'Оплата подтверждена':
               newStatus==='REFUNDED'?'Платёж возвращён':
               newStatus==='PARTIALLY_REFUNDED'?'Частичный возврат':'Платёж не прошёл';
@@ -2173,6 +2176,7 @@ app.post('/api/payments/freedompay/result', asyncRoute(async (req,res) => {
 
   const captured=String(body.pg_captured||'')==='1';
   const status=result==='0'?'FAILED':result==='1'&&captured?'SUCCEEDED':'PENDING';
+  const providerStatus=result==='0'?'error':result==='1'&&captured?'success':result==='1'?'process':'waiting';
   const safeProviderResult={
     orderId,paymentId:body.pg_payment_id||null,amount,currency,result,
     captured,paidAt:body.pg_payment_date||null,paymentMethod:body.pg_payment_method||null,
@@ -2182,11 +2186,12 @@ app.post('/api/payments/freedompay/result', asyncRoute(async (req,res) => {
     `UPDATE service_payments
      SET status=$2,provider_payment_id=COALESCE($3,provider_payment_id),
          provider_status=$4,clearing_amount=CASE WHEN $5 THEN $6 ELSE clearing_amount END,
-         provider_result=$7,paid_at=CASE WHEN $2='SUCCEEDED' THEN NOW() ELSE paid_at END,
+         refund_amount=COALESCE(refund_amount,0),provider_result=$7,
+         paid_at=CASE WHEN $2='SUCCEEDED' THEN NOW() ELSE paid_at END,
          updated_at=NOW()
      WHERE id=$1 AND status='PENDING'
      RETURNING id,request_id,client_id,professional_id,status`,
-    [item.id,status,body.pg_payment_id||null,result,captured,captured?amount:null,JSON.stringify(safeProviderResult)]
+    [item.id,status,body.pg_payment_id||null,providerStatus,captured,captured?amount:null,JSON.stringify(safeProviderResult)]
   );
   if(updated.rows[0] && status==='SUCCEEDED') {
     const note='Списание средств подтверждено платёжным провайдером.';
