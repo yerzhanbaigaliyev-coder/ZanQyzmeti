@@ -129,7 +129,7 @@ private fun statusLabel(value: String): String = when (value.uppercase(Locale.RO
     "REJECTED", "DECLINED" -> "Отклонено"
     "CLOSED" -> "Закрыта"
     "OPEN" -> "Открыта"
-    "ASSIGNED" -> "Назначен юрист"
+    "ASSIGNED" -> "Назначен консультант"
     "COMPLETED", "CONFIRMED" -> "Завершена"
     "ACTIVE" -> "В работе"
     "PENDING" -> "Ожидает ответа"
@@ -276,7 +276,7 @@ fun ZanQyzmetiApp() {
                 ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
                     ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError)
                 }, onError = ::notifyError)
-            tab == "Юридические консультанты" ->
+            tab == "Консультанты" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
             tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
@@ -284,7 +284,7 @@ fun ZanQyzmetiApp() {
                     statusText = it.optString("notice", "")
                     busy = false
                 }, onError = ::notifyError)
-            tab == "Палаты юридических консультантов" && current.optString("role") == "CHAMBER" ->
+            tab == "Палаты" && current.optString("role") == "CHAMBER" ->
                 ApiClient.call("GET", "/api/chamber/memberships", onSuccess = { membershipResponse ->
                     memberships = membershipResponse.optJSONArray("memberships").objects()
                     ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
@@ -294,7 +294,7 @@ fun ZanQyzmetiApp() {
                         }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
-            tab == "Палаты юридических консультантов" && current.optString("role") == "CONSULTANT" ->
+            tab == "Палаты" && current.optString("role") == "CONSULTANT" ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects()
                     ApiClient.call("GET", "/api/consultants/me/chamber-membership", onSuccess = { memberResponse ->
@@ -304,7 +304,7 @@ fun ZanQyzmetiApp() {
                         }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
-            tab == "Палаты юридических консультантов" ->
+            tab == "Палаты" ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects(); busy = false
                 }, onError = ::notifyError)
@@ -404,16 +404,16 @@ fun ZanQyzmetiApp() {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Юридические консультанты", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Юридические консультанты", "Жалобы", "Палаты юридических консультантов", "Профиль")).forEach { item ->
+                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Консультанты", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Консультанты", "Жалобы", "Палаты", "Профиль")).forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
                                 onClick = { tab = item; statusText = "" },
                                 icon = {
                                     Icon(when (item) {
                                         "Заявки" -> Icons.Default.Assignment
-                                        "Палаты юридических консультантов" -> Icons.Default.AccountBalance
+                                        "Палаты" -> Icons.Default.AccountBalance
                                         "Жалобы" -> Icons.Default.Assignment
-                                        "Юридические консультанты" -> Icons.Default.Person
+                                        "Консультанты" -> Icons.Default.Person
                                         "Профиль" -> Icons.Default.Person
                                         else -> Icons.Default.Home
                                     }, contentDescription = item)
@@ -477,7 +477,7 @@ fun ZanQyzmetiApp() {
                             },
                             busy = busy
                         )
-                        "Юридические консультанты" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
+                        "Консультанты" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
                         "Жалобы" -> ComplaintsScreen(
                             role = user!!.optString("role"), complaints = complaints,
                             onRefresh = ::reload,
@@ -515,7 +515,7 @@ fun ZanQyzmetiApp() {
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             busy = busy
                         )
-                        "Палаты юридических консультантов" -> ChambersScreen(
+                        "Палаты" -> ChambersScreen(
                             user = user!!,
                             chambers = chambers,
                             complaints = complaints,
@@ -752,7 +752,7 @@ private fun AuthScreen(
                     Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
-                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юридический консультант") })
+                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Консультант") })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CHAMBER", onClick = { role = "CHAMBER" }, label = { Text("Палата") })
@@ -1291,7 +1291,7 @@ private fun ChambersScreen(
                 when (role) {
                     "CHAMBER" -> "Кабинет палаты юридических консультантов"
                     "CONSULTANT" -> "Палата и членство"
-                    else -> "Палаты юридических консультантов"
+                    else -> "Палаты"
                 },
                 fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.weight(1f)
             )
@@ -2043,7 +2043,7 @@ private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Юридические консультанты", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Консультанты", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("Каталог юридических консультантов", color = Color.Gray, fontSize = 12.sp)
             }
             IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
