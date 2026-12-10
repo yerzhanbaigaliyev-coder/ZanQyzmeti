@@ -536,7 +536,7 @@ app.post('/api/chamber/announcements', requireAuth, requireRole('CHAMBER'), asyn
   res.status(201).json({announcement:saved.rows[0],recipients:members.rows.length,message:'Объявление опубликовано и направлено всем действующим членам палаты.'});
 }));
 
-app.post('/api/consultants/me/chamber-request', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.post('/api/consultants/me/chamber-request', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const chamberId = req.body?.chamberId;
   if (typeof chamberId !== 'string' || !/^[0-9a-f-]{36}$/i.test(chamberId)) {
     return res.status(400).json({ error: 'INVALID_CHAMBER', message: 'Выберите палату.' });
@@ -573,7 +573,7 @@ app.post('/api/consultants/me/chamber-request', requireAuth, requireRole('CONSUL
   res.status(201).json({ membership: result, chamber: chamber.rows[0], message: 'Заявка на вступление направлена в палату.' });
 }));
 
-app.get('/api/consultants/me/chamber-membership', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.get('/api/consultants/me/chamber-membership', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT m.id, m.status, m.message, m.decision_note, m.created_at, m.updated_at,
             c.id AS chamber_id, c.name AS chamber_name, c.region, c.registry_verified,
@@ -610,7 +610,7 @@ app.put('/api/chamber/memberships/:id/dues', requireAuth, requireRole('CHAMBER')
   res.json({membership:updated.rows[0],message:'График членского взноса сохранён.'});
 }));
 
-app.post('/api/consultants/me/membership-dues/paid', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.post('/api/consultants/me/membership-dues/paid', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   const membership = await pool.query(
     `SELECT id,chamber_id FROM chamber_memberships
      WHERE consultant_id=$1 AND status='ACTIVE' ORDER BY accepted_at DESC NULLS LAST LIMIT 1`,[req.user.id]);
@@ -652,7 +652,7 @@ async function createMembershipDueReminders(consultantId) {
   }
 }
 
-app.get('/api/consultants/me/membership-dues', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.get('/api/consultants/me/membership-dues', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   await createMembershipDueReminders(req.user.id);
   const result=await pool.query(
     `SELECT m.id,m.dues_amount,m.next_due_date,m.last_paid_at,m.dues_note,m.accepted_at,c.name AS chamber_name,
@@ -854,7 +854,7 @@ app.patch('/api/chamber/memberships/:id', requireAuth, requireRole('CHAMBER'), a
   res.json({ membership: result, message: result.status === 'ACTIVE' ? 'Членство подтверждено палатой.' : 'Заявка отклонена.' });
 }));
 
-app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const accept = req.body?.accept;
   if (typeof accept !== 'boolean') return res.status(400).json({ error: 'INVALID_DECISION' });
   const result = await inTransaction(async (client) => {
@@ -1279,7 +1279,7 @@ app.post('/api/requests/:id/gratitude', requireAuth, requireRole('CLIENT'), asyn
   res.status(201).json({gratitude:result.rows[0],message:'Благодарность направлена юристу и его палате.'});
 }));
 
-app.get('/api/consultant/gratitudes', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.get('/api/consultant/gratitudes', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   const result=await pool.query(
     `SELECT g.id,g.message,g.created_at,u.full_name AS client_name,r.title AS request_title
      FROM service_gratitudes g JOIN users u ON u.id=g.client_id
@@ -1308,7 +1308,7 @@ app.get('/api/complaints/mine', requireAuth, requireRole('CLIENT'), asyncRoute(a
   res.json({ complaints: result.rows });
 }));
 
-app.get('/api/consultant/complaints', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.get('/api/consultant/complaints', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT c.id, c.subject, c.description, c.status, c.consultant_response,
             c.consultant_response_at, c.response_due_at, c.created_at,
@@ -1328,7 +1328,7 @@ app.get('/api/consultant/complaints', requireAuth, requireRole('CONSULTANT'), as
   res.json({ complaints: result.rows });
 }));
 
-app.patch('/api/consultant/complaints/:id/response', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.patch('/api/consultant/complaints/:id/response', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const response = typeof req.body?.response === 'string' ? req.body.response.trim() : '';
   if (response.length < 10 || response.length > 8000) {
     return res.status(400).json({ error: 'INVALID_RESPONSE', message: 'Ответ должен содержать от 10 до 8000 символов.' });
@@ -1851,7 +1851,7 @@ app.get('/api/consultations/mine', requireAuth, asyncRoute(async (req,res) => {
   res.json({bookings:result.rows});
 }));
 
-app.patch('/api/consultations/:id/respond', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.patch('/api/consultations/:id/respond', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   const decision=String(req.body?.decision||'').toUpperCase();
   if(!['CONFIRMED','CANCELLED'].includes(decision)) return res.status(400).json({error:'INVALID_DECISION'});
   const result=await inTransaction(async client=>{
