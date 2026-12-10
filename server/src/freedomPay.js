@@ -1,0 +1,91 @@
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { config } from './config.js';
+
+function decodeXml(value) {
+  return String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+export function parseFreedomPayXml(xml) {
+  const result = {};
+  for (const match of String(xml || '').matchAll(/<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>/g)) {
+    result[match[1]] = decodeXml(match[2].trim());
+  }
+  return result;
+}
+
+export function freedomPaySignature(scriptName, params, secret = config.freedomPaySecretKey) {
+  const values = Object.keys(params)
+    .filter((key) => key !== 'pg_sig')
+    .sort()
+    .map((key) => String(params[key] ?? ''));
+  const data = [scriptName, ...values, secret].join(';');
+  return createHash('md5').update(data, 'utf8').digest('hex');
+}
+
+export function verifyFreedomPaySignature(scriptName, params) {
+  const received = String(params.pg_sig || '').toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(received)) return false;
+  const expected = freedomPaySignature(scriptName, params);
+  return timingSafeEqual(Buffer.from(received, 'utf8'), Buffer.from(expected, 'utf8'));
+}
+
+export function freedomPayEnabled() {
+  return Boolean(config.freedomPayMerchantId && config.freedomPaySecretKey);
+}
+
+export async function createFreedomPayCheckout({ orderId, amount, description }) {
+  if (!freedomPayEnabled()) {
+    throw Object.assign(new Error('Интернет-эквайринг не активирован: на сервере отсутствуют реквизиты подключённого торгового аккаунта.'), { statusCode: 503 });
+  }
+
+  const params = {
+    pg_merchant_id: config.freedomPayMerchantId,
+    pg_order_id: String(orderId),
+    pg_amount: Number(amount).toFixed(2),
+    pg_currency: 'KZT',
+    pg_description: String(description).slice(0, 250),
+    pg_salt: randomBytes(12).toString('hex'),
+    pg_result_url: config.publicBaseUrl + '/api/payments/freedompay/result',
+    pg_success_url: config.publicBaseUrl + '/api/payments/freedompay/return?status=success',
+    pg_failure_url: config.publicBaseUrl + '/api/payments/freedompay/return?status=failure',
+    pg_language: 'ru'
+  };
+  if (config.freedomPayTestMode) params.pg_testing_mode = '1';
+  params.pg_sig = freedomPaySignature('init_payment', params);
+
+  const response = await fetch('https://api.freedompay.kz/init_payment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+    body: new URLSearchParams(params),
+    signal: AbortSignal.timeout(30000)
+  });
+  const xml = await response.text();
+  if (!response.ok) {
+    throw Object.assign(new Error('Freedom Pay временно недоступен.'), { statusCode: 502 });
+  }
+
+  const result = parseFreedomPayXml(xml);
+  if (result.pg_status !== 'ok') {
+    throw Object.assign(new Error(result.pg_error_description || 'Провайдер отклонил создание платежа.'), { statusCode: 502 });
+  }
+  if (!result.pg_sig || !verifyFreedomPaySignature('init_payment', result)) {
+    throw Object.assign(new Error('Не удалось подтвердить подпись ответа платёжного провайдера.'), { statusCode: 502 });
+  }
+  if (!/^https:\/\/customer\.freedompay\.kz\//.test(result.pg_redirect_url || '')) {
+    throw Object.assign(new Error('Провайдер вернул некорректную ссылку оплаты.'), { statusCode: 502 });
+  }
+  return { checkoutUrl: result.pg_redirect_url, providerPaymentId: result.pg_payment_id || null, providerResult: result };
+}
+
+export function createProviderOrderId() {
+  return String(Date.now()).slice(-9) + String(randomInt(100000, 999999));
+}
+
+export function paymentResultXml(status = 'ok') {
+  return `<?xml version="1.0" encoding="utf-8"?><response><pg_status>${status}</pg_status></response>`;
+}
