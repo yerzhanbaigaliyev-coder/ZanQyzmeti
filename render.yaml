@@ -18,3 +18,19 @@ services:
         value: "*"
       - key: DB_POOL_MAX
         value: "5"
+      - key: PUBLIC_BASE_URL
+        value: https://zanqyzmeti-api.onrender.com
+      - key: OPENAI_MODEL
+        value: gpt-6.2-sol
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: FREEDOMPAY_MERCHANT_ID
+        sync: false
+      - key: FREEDOMPAY_SECRET_KEY
+        sync: false
+      - key: FREEDOMPAY_TEST_MODE
+        value: "true"
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
