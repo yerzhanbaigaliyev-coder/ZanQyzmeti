@@ -187,7 +187,7 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE')
                service_id_number, advocate_license_number, advocate_license_issued_at, public_status, membership_accepted_at, membership_certificate_document_id, verification_status, verification_note`,
     [req.user.id, data.registrationNumber ?? null, data.region ?? null,
       data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null,
-      data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null]
+      data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null,\n      data.advocateLicenseNumber ?? null, data.advocateLicenseIssuedAt ?? null]
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
   res.json({ profile: result.rows[0], message: 'Изменения профиля сохранены.' });
@@ -219,7 +219,7 @@ app.post('/api/consultants/me/membership-certificate', requireAuth, requireRole(
 }));
 
 app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
-  const ownerType = req.user.role === 'CHAMBER' ? 'CHAMBER' : req.user.role;
+  const ownerType = req.user.role === 'CHAMBER' ? 'CHAMBER' : req.user.role === 'ADVOCATE' ? 'CONSULTANT' : req.user.role;
   if (!['CLIENT','CONSULTANT','ADVOCATE','CHAMBER'].includes(ownerType)) return res.status(403).json({error:'PROFILE_DOCUMENTS_NOT_ALLOWED'});
   const ownerId = ownerType === 'CHAMBER' ? req.user.chamber_id : req.user.id;
   if (!ownerId) return res.status(400).json({error:'PROFILE_NOT_READY'});
@@ -259,7 +259,7 @@ app.post('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
 }));
 
 app.get('/api/profiles/:id/avatar/url', requireAuth, asyncRoute(async (req,res) => {
-  const result = await pool.query("SELECT avatar_url FROM users WHERE id=$1 AND status='ACTIVE' AND role='CONSULTANT'", [req.params.id]);
+  const result = await pool.query("SELECT avatar_url FROM users WHERE id=$1 AND status='ACTIVE' AND role IN ('CONSULTANT','ADVOCATE')", [req.params.id]);
   const storagePath = result.rows[0]?.avatar_url;
   if (!storagePath) return res.status(404).json({error:'AVATAR_NOT_FOUND',message:'Фото не добавлено.'});
   const url = await createDocumentSignedUrl(storagePath,3600);
@@ -275,7 +275,7 @@ app.get('/api/profile/avatar/url', requireAuth, asyncRoute(async (req,res) => {
 }));
 
 app.get('/api/my/documents', requireAuth, asyncRoute(async (req,res) => {
-  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role==='ADVOCATE'?'CONSULTANT':req.user.role;
   const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
   if (!ownerId) return res.json({documents:[]});
   const result=await pool.query(
@@ -288,7 +288,7 @@ app.get('/api/my/documents', requireAuth, asyncRoute(async (req,res) => {
 
 // Consultant profile documents: authenticated consultants manage their own files;
  // public profile readers can view only documents marked PUBLIC.
-app.post('/api/consultants/me/documents', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.post('/api/consultants/me/documents', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   const docs = Array.isArray(req.body?.documents) ? req.body.documents : [];
   if (!docs.length || docs.length > 5) return res.status(400).json({ error:'DOCUMENT_COUNT', message:'Можно добавить от 1 до 5 документов за один раз.' });
   const savedDocs = [];
@@ -354,7 +354,7 @@ app.get('/api/chambers/:id/documents', asyncRoute(async (req,res) => {
 }));
 
 app.delete('/api/profile-documents/:id', requireAuth, asyncRoute(async (req,res) => {
-  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role==='ADVOCATE'?'CONSULTANT':req.user.role;
   const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
   const found=await pool.query('SELECT id,storage_path FROM profile_documents WHERE id=$1 AND owner_type=$2 AND owner_id=$3',[req.params.id,ownerType,ownerId]);
   if(!found.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND',message:'Документ не найден в вашем профиле.'});
@@ -473,7 +473,7 @@ app.post('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async 
   if(!body || body.length>5000) return res.status(400).json({error:'INVALID_MESSAGE',message:'Сообщение должно содержать от 1 до 5000 символов.'});
   const consultantId=req.params.id;
   const chamberId=req.user.role==='CHAMBER' ? req.user.chamber_id :
-    req.user.role==='CONSULTANT' ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
+    ['CONSULTANT','ADVOCATE'].includes(req.user.role) ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
   const allowed=(req.user.role==='CHAMBER' || (['CONSULTANT','ADVOCATE'].includes(req.user.role) && req.user.id===consultantId)) &&
     await chamberConsultantPair(chamberId,consultantId);
   if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Нет доступа к этой переписке.'});
