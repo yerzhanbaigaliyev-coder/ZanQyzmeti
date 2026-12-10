@@ -1892,6 +1892,229 @@ app.post('/api/requests/:id/timeline', requireAuth, asyncRoute(async (req,res) =
   res.status(201).json({event:result.rows[0]});
 }));
 
+app.get('/api/assistant/conversations', requireAuth, asyncRoute(async (req,res) => {
+  const result=await pool.query(
+    'SELECT id,title,created_at,updated_at FROM ai_conversations WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 50',
+    [req.user.id]
+  );
+  res.json({conversations:result.rows});
+}));
+
+app.get('/api/assistant/conversations/:id', requireAuth, asyncRoute(async (req,res) => {
+  const conversation=await pool.query(
+    'SELECT id,title,created_at,updated_at FROM ai_conversations WHERE id=$1 AND user_id=$2',
+    [req.params.id,req.user.id]
+  );
+  if(!conversation.rows[0]) return res.status(404).json({error:'AI_CONVERSATION_NOT_FOUND'});
+  const messages=await pool.query(
+    'SELECT id,role,content,created_at FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at ASC LIMIT 200',
+    [req.params.id]
+  );
+  res.json({conversation:conversation.rows[0],messages:messages.rows});
+}));
+
+app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,res) => {
+  const message=typeof req.body?.message==='string'?req.body.message.trim():'';
+  const conversationId=typeof req.body?.conversationId==='string'?req.body.conversationId:null;
+  if(message.length<3 || message.length>8000) {
+    return res.status(400).json({error:'INVALID_AI_MESSAGE',message:'Сообщение должно содержать от 3 до 8000 символов.'});
+  }
+
+  let conversation;
+  if(conversationId) {
+    const found=await pool.query(
+      'SELECT id,title FROM ai_conversations WHERE id=$1 AND user_id=$2',
+      [conversationId,req.user.id]
+    );
+    conversation=found.rows[0];
+    if(!conversation) return res.status(404).json({error:'AI_CONVERSATION_NOT_FOUND'});
+  } else {
+    const created=await pool.query(
+      'INSERT INTO ai_conversations(user_id,title) VALUES($1,$2) RETURNING id,title',
+      [req.user.id,message.replace(/\\s+/g,' ').slice(0,180)]
+    );
+    conversation=created.rows[0];
+  }
+
+  const previous=await pool.query(
+    'SELECT role,content FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 23',
+    [conversation.id]
+  );
+  const history=previous.rows.reverse().map((item)=>({role:item.role,content:item.content}));
+  history.push({role:'USER',content:message});
+
+  const generated=await generateLegalConsultation(history);
+  const insertedUser=await pool.query(
+    "INSERT INTO ai_messages(conversation_id,role,content) VALUES($1,'USER',$2) RETURNING id,role,content,created_at",
+    [conversation.id,message]
+  );
+  const insertedAssistant=await pool.query(
+    "INSERT INTO ai_messages(conversation_id,role,content,model) VALUES($1,'ASSISTANT',$2,$3) RETURNING id,role,content,created_at,model",
+    [conversation.id,generated.answer,generated.model]
+  );
+  await pool.query('UPDATE ai_conversations SET updated_at=NOW() WHERE id=$1',[conversation.id]);
+  await audit(req.user.id,'AI_LEGAL_CONSULTATION','AI_CONVERSATION',conversation.id,{model:generated.model});
+  res.json({
+    conversationId:conversation.id,
+    title:conversation.title,
+    userMessage:insertedUser.rows[0],
+    assistantMessage:insertedAssistant.rows[0],
+    model:generated.model,
+    disclaimer:'Ответ сформирован искусственным интеллектом и носит информационный характер. Он не заменяет заключение адвоката или юридического консультанта. Проверьте актуальную редакцию законодательства Республики Казахстан.'
+  });
+}));
+
+app.delete('/api/assistant/conversations/:id', requireAuth, asyncRoute(async (req,res) => {
+  const result=await pool.query('DELETE FROM ai_conversations WHERE id=$1 AND user_id=$2 RETURNING id',[req.params.id,req.user.id]);
+  if(!result.rows[0]) return res.status(404).json({error:'AI_CONVERSATION_NOT_FOUND'});
+  res.json({message:'История консультации удалена.'});
+}));
+
+app.post('/api/push-tokens', requireAuth, asyncRoute(async (req,res) => {
+  const token=typeof req.body?.token==='string'?req.body.token.trim():'';
+  const platform=String(req.body?.platform||'ANDROID').toUpperCase();
+  if(token.length<40 || token.length>4096 || !['ANDROID','IOS','WEB'].includes(platform)) {
+    return res.status(400).json({error:'INVALID_PUSH_TOKEN',message:'Токен устройства или платформа указаны неверно.'});
+  }
+  await pool.query(
+    `INSERT INTO push_tokens(user_id,token,platform,last_seen_at)
+     VALUES($1,$2,$3,NOW())
+     ON CONFLICT(token) DO UPDATE SET user_id=EXCLUDED.user_id,platform=EXCLUDED.platform,last_seen_at=NOW()`,
+    [req.user.id,token,platform]
+  );
+  res.json({registered:true,message:'Устройство зарегистрировано для уведомлений.'});
+}));
+
+app.delete('/api/push-tokens', requireAuth, asyncRoute(async (req,res) => {
+  const token=typeof req.body?.token==='string'?req.body.token.trim():'';
+  if(!token) return res.status(400).json({error:'TOKEN_REQUIRED'});
+  await pool.query('DELETE FROM push_tokens WHERE token=$1 AND user_id=$2',[token,req.user.id]);
+  res.json({removed:true});
+}));
+
+app.post('/api/payments/requests/:id/checkout', requireAuth, requireRole('CLIENT'), asyncRoute(async (req,res) => {
+  if(!freedomPayEnabled()) {
+    return res.status(503).json({error:'PAYMENTS_NOT_CONFIGURED',message:'Интернет-эквайринг пока не активирован. Торговый аккаунт должен быть подключён и настроен его законным владельцем.'});
+  }
+  const found=await pool.query(
+    `SELECT r.id AS request_id,r.client_id,r.assigned_consultant_id,
+            a.id AS agreement_id,a.amount,a.currency,a.payment_timing,a.status AS agreement_status
+     FROM service_requests r
+     JOIN service_agreements a ON a.request_id=r.id
+     WHERE r.id=$1 AND r.client_id=$2`,
+    [req.params.id,req.user.id]
+  );
+  const item=found.rows[0];
+  if(!item) return res.status(404).json({error:'AGREEMENT_NOT_FOUND'});
+  if(!item.assigned_consultant_id || !['ACTIVE','COMPLETION_PENDING','COMPLETED'].includes(item.agreement_status)) {
+    return res.status(409).json({error:'AGREEMENT_NOT_PAYABLE',message:'Сначала стороны должны согласовать договор и условия услуги.'});
+  }
+  if(item.payment_timing==='AFTER' && !['COMPLETION_PENDING','COMPLETED'].includes(item.agreement_status)) {
+    return res.status(409).json({error:'PAYMENT_TIMING_NOT_REACHED',message:'По договору оплата предусмотрена после завершения услуги.'});
+  }
+  if(item.payment_timing==='MILESTONE') {
+    return res.status(409).json({error:'MILESTONE_PAYMENT_UNAVAILABLE',message:'Для поэтапной оплаты сначала согласуйте отдельный платёжный этап.'});
+  }
+  const paid=await pool.query(
+    "SELECT id,status,amount,currency FROM service_payments WHERE request_id=$1 AND status='SUCCEEDED' ORDER BY created_at DESC LIMIT 1",
+    [item.request_id]
+  );
+  if(paid.rows[0]) return res.status(409).json({error:'ALREADY_PAID',payment:paid.rows[0],message:'По этой заявке уже есть подтверждённый платёж.'});
+
+  const pending=await pool.query(
+    "SELECT id,checkout_url,amount,currency FROM service_payments WHERE request_id=$1 AND status='PENDING' AND checkout_url IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+    [item.request_id]
+  );
+  if(pending.rows[0]) {
+    return res.json({paymentId:pending.rows[0].id,checkoutUrl:pending.rows[0].checkout_url,amount:pending.rows[0].amount,currency:pending.rows[0].currency});
+  }
+
+  const orderId=createProviderOrderId();
+  const inserted=await pool.query(
+    `INSERT INTO service_payments(request_id,agreement_id,client_id,professional_id,provider_order_id,amount,currency)
+     VALUES($1,$2,$3,$4,$5,$6,'KZT') RETURNING id`,
+    [item.request_id,item.agreement_id,item.client_id,item.assigned_consultant_id,orderId,item.amount]
+  );
+  try {
+    const checkout=await createFreedomPayCheckout({
+      orderId,
+      amount:item.amount,
+      description:'Оплата юридической услуги по заявке '+item.request_id
+    });
+    await pool.query(
+      `UPDATE service_payments SET provider_payment_id=$2,checkout_url=$3,provider_result=$4,updated_at=NOW()
+       WHERE id=$1`,
+      [inserted.rows[0].id,checkout.providerPaymentId,checkout.checkoutUrl,JSON.stringify({created:true})]
+    );
+    await audit(req.user.id,'SERVICE_PAYMENT_CHECKOUT_CREATED','SERVICE_PAYMENT',inserted.rows[0].id,{amount:item.amount,currency:'KZT'});
+    res.status(201).json({paymentId:inserted.rows[0].id,checkoutUrl:checkout.checkoutUrl,amount:item.amount,currency:'KZT',message:'Перейдите на защищённую страницу провайдера для оплаты.'});
+  } catch(error) {
+    await pool.query("UPDATE service_payments SET status='FAILED',provider_result=$2,updated_at=NOW() WHERE id=$1",
+      [inserted.rows[0].id,JSON.stringify({error:String(error.message||error).slice(0,500)})]);
+    throw error;
+  }
+}));
+
+app.get('/api/payments/requests/:id', requireAuth, asyncRoute(async (req,res) => {
+  const relation=await pool.query('SELECT client_id,assigned_consultant_id FROM service_requests WHERE id=$1',[req.params.id]);
+  const request=relation.rows[0];
+  if(!request || ![request.client_id,request.assigned_consultant_id].includes(req.user.id)) {
+    return res.status(404).json({error:'PAYMENT_NOT_FOUND'});
+  }
+  const result=await pool.query(
+    `SELECT id,amount,currency,status,provider_payment_id,created_at,paid_at
+     FROM service_payments WHERE request_id=$1 ORDER BY created_at DESC LIMIT 10`,
+    [req.params.id]
+  );
+  res.json({payments:result.rows});
+}));
+
+app.post('/api/payments/freedompay/result', asyncRoute(async (req,res) => {
+  const body=req.body || {};
+  if(!verifyFreedomPaySignature('result',body)) {
+    return res.status(403).type('application/xml').send(paymentResultXml('rejected'));
+  }
+  const orderId=String(body.pg_order_id||'');
+  const amount=Number(body.pg_amount);
+  const currency=String(body.pg_currency||'').toUpperCase();
+  const result=String(body.pg_result||'');
+  const payment=await pool.query(
+    'SELECT id,amount,currency,status,client_id,professional_id FROM service_payments WHERE provider_order_id=$1',
+    [orderId]
+  );
+  const item=payment.rows[0];
+  if(!item) return res.status(404).type('application/xml').send(paymentResultXml('rejected'));
+  if(Number(item.amount)!==amount || item.currency!==currency) {
+    return res.status(403).type('application/xml').send(paymentResultXml('rejected'));
+  }
+  if(item.status!=='PENDING') return res.type('application/xml').send(paymentResultXml('ok'));
+  const status=result==='1'?'SUCCEEDED':'FAILED';
+  const updated=await pool.query(
+    `UPDATE service_payments
+     SET status=$2,provider_payment_id=COALESCE($3,provider_payment_id),
+         provider_result=$4,paid_at=CASE WHEN $2='SUCCEEDED' THEN NOW() ELSE NULL END,updated_at=NOW()
+     WHERE id=$1 AND status='PENDING' RETURNING id,request_id,client_id,professional_id`,
+    [item.id,status,body.pg_payment_id||null,JSON.stringify(body)]
+  );
+  if(updated.rows[0] && status==='SUCCEEDED') {
+    const note='Оплата по заявке успешно подтверждена платёжным провайдером.';
+    for(const userId of [updated.rows[0].client_id,updated.rows[0].professional_id]) {
+      await pool.query(
+        `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+         VALUES($1,'SERVICE_PAYMENT_SUCCEEDED','Оплата подтверждена',$2,'SERVICE_REQUEST',$3)`,
+        [userId,note,updated.rows[0].request_id]
+      );
+    }
+    await audit(null,'SERVICE_PAYMENT_SUCCEEDED','SERVICE_PAYMENT',item.id,{providerPaymentId:body.pg_payment_id||null});
+  }
+  res.type('application/xml').send(paymentResultXml('ok'));
+}));
+
+app.get('/api/payments/freedompay/return', (req,res) => {
+  const success=String(req.query.status||'')==='success';
+  res.type('html').send(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Заң Қызметі</title><body style="font:16px Arial;background:#f4f7fc;color:#0d2b5b;padding:32px"><h2>${success?'Возврат со страницы оплаты':'Платёж не завершён'}</h2><p>${success?'Проверьте статус оплаты в приложении. Окончательное подтверждение приходит от платёжного провайдера.':'Платёж не подтверждён. Вы можете вернуться в приложение и проверить статус.'}</p></body></html>`);
+});
+
 app.post('/api/assistant/triage', requireAuth, asyncRoute(async (req,res) => {
   const question=String(req.body?.question||'').trim().slice(0,3000);
   if(question.length<10) return res.status(400).json({error:'QUESTION_TOO_SHORT',message:'Опишите ситуацию подробнее (от 10 символов).'});
