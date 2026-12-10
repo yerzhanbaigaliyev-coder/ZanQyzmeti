@@ -13,15 +13,20 @@ import {
 } from './validation.js';
 import { config } from './config.js';
 import { saveProfileDocument, createDocumentSignedUrl, deleteStoredDocument } from './documentStorage.js';
+import { generateLegalConsultation } from './aiConsultation.js';
+import { sendPushToUser } from './firebasePush.js';
+import { createFreedomPayCheckout, createProviderOrderId, verifyFreedomPaySignature, parseFreedomPayXml, paymentResultXml, freedomPayEnabled } from './freedomPay.js';
 
 const app = express();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
+const aiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
 
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigins.includes('*') ? '*' : config.corsOrigins }));
 app.use(express.json({ limit: '12mb' }));
+app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
 app.get('/api/health', asyncRoute(async (_req, res) => {
   await pool.query('SELECT 1');
@@ -30,6 +35,9 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
 
 app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
   const data = registerSchema.parse(req.body);
+  if (data.role === 'ADVOCATE' && !data.advocateLicenseNumber) {
+    return res.status(400).json({ error: 'ADVOCATE_LICENSE_REQUIRED', message: 'Для регистрации адвоката укажите номер лицензии. Подтверждение выполняется выбранной палатой.' });
+  }
   if (data.role === 'CHAMBER' && (!data.chamberName || !data.chamberRegion)) {
     return res.status(400).json({
       error: 'CHAMBER_DETAILS_REQUIRED',
@@ -45,7 +53,7 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
       [data.fullName, data.phone, passwordHash, data.role]
     );
     const user = inserted.rows[0];
-    if (user.role === 'CONSULTANT') {
+    if (['CONSULTANT','ADVOCATE'].includes(user.role)) {
       let selectedChamber = null;
       if (data.chamberId) {
         const chamberResult = await client.query(
@@ -56,8 +64,10 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
         if (!selectedChamber) throw Object.assign(new Error('Выбранная палата не найдена или неактивна.'), { statusCode: 400 });
       }
       await client.query(
-        "INSERT INTO consultant_profiles(user_id, chamber_id, verification_status, membership_status) VALUES($1,$2,'PENDING',$3)",
-        [user.id, selectedChamber?.id ?? null, selectedChamber ? 'REQUESTED' : 'NONE']
+        "INSERT INTO consultant_profiles(user_id, chamber_id, verification_status, membership_status, advocate_license_number, advocate_license_issued_at) VALUES($1,$2,'PENDING',$3,$4,$5)",
+        [user.id, selectedChamber?.id ?? null, selectedChamber ? 'REQUESTED' : 'NONE',
+          user.role === 'ADVOCATE' ? data.advocateLicenseNumber : null,
+          user.role === 'ADVOCATE' ? data.advocateLicenseIssuedAt ?? null : null]
       );
       if (selectedChamber) {
         await client.query(
@@ -126,7 +136,7 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
     `SELECT u.id, u.full_name, u.phone, u.role, u.status, u.chamber_id, u.avatar_url,
             cp.verification_status, cp.verification_note, cp.membership_status, cp.chamber_id AS consultant_chamber_id, c.name AS consultant_chamber_name, cp.registration_number, cp.region,
             cp.experience_years, cp.specialties, cp.bio, cp.office_address, cp.service_id_number, cp.public_status,
-            cp.membership_accepted_at, cp.membership_certificate_document_id
+            cp.membership_accepted_at, cp.membership_certificate_document_id, cp.advocate_license_number, cp.advocate_license_issued_at
      FROM users u LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
      LEFT JOIN chambers c ON c.id = cp.chamber_id
      WHERE u.id = $1`,
@@ -137,9 +147,9 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT u.id, u.full_name, u.phone, u.avatar_url, cp.region, cp.experience_years, cp.specialties, cp.bio,
+    `SELECT u.id, u.full_name, u.phone, u.avatar_url, u.role AS professional_role, cp.region, cp.experience_years, cp.specialties, cp.bio,
             cp.registration_number, cp.membership_status, cp.verification_status, cp.office_address, cp.service_id_number, cp.public_status,
-            cp.membership_accepted_at, cp.membership_certificate_document_id, c.name AS chamber_name,
+            cp.membership_accepted_at, cp.membership_certificate_document_id, cp.advocate_license_number, cp.advocate_license_issued_at, c.name AS chamber_name,
             COALESCE(rv.review_count,0)::int AS review_count,
             COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating
      FROM consultant_profiles cp
@@ -149,13 +159,13 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
        SELECT COUNT(*) AS review_count, AVG(rating) AS average_rating
        FROM service_reviews WHERE subject_id = u.id
      ) rv ON TRUE
-     WHERE u.status = 'ACTIVE' AND u.role = 'CONSULTANT'
+     WHERE u.status = 'ACTIVE' AND u.role IN ('CONSULTANT','ADVOCATE')
      ORDER BY average_rating DESC, review_count DESC, u.full_name`
   );
   res.json({ consultants: result.rows });
 }));
 
-app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const data = profileSchema.parse(req.body);
   const result = await pool.query(
     `UPDATE consultant_profiles SET
@@ -170,7 +180,7 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRout
        updated_at = NOW()
      WHERE user_id = $1
      RETURNING user_id, registration_number, region, experience_years, specialties, bio, office_address,
-               service_id_number, public_status, membership_accepted_at, membership_certificate_document_id, verification_status, verification_note`,
+               service_id_number, advocate_license_number, advocate_license_issued_at, public_status, membership_accepted_at, membership_certificate_document_id, verification_status, verification_note`,
     [req.user.id, data.registrationNumber ?? null, data.region ?? null,
       data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null,
       data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null]
@@ -434,14 +444,14 @@ async function chamberConsultantPair(chamberId, consultantId) {
     `SELECT cp.chamber_id FROM consultant_profiles cp
      JOIN users u ON u.id=cp.user_id
      WHERE cp.user_id=$1 AND cp.chamber_id=$2 AND cp.membership_status='ACTIVE'
-       AND u.role='CONSULTANT' AND u.status='ACTIVE'`,
+       AND u.role IN ('CONSULTANT','ADVOCATE') AND u.status='ACTIVE'`,
     [consultantId,chamberId]
   );
   return result.rows.length > 0;
 }
 app.get('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async (req,res) => {
   const chamberId=req.user.role==='CHAMBER' ? req.user.chamber_id :
-    req.user.role==='CONSULTANT' ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
+    ['CONSULTANT','ADVOCATE'].includes(req.user.role) ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
   const consultantId=req.params.id;
   const allowed=(req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId)) &&
     await chamberConsultantPair(chamberId,consultantId);
@@ -509,7 +519,7 @@ app.post('/api/chamber/announcements', requireAuth, requireRole('CHAMBER'), asyn
   );
   const members=await pool.query(
     `SELECT u.id FROM users u JOIN consultant_profiles cp ON cp.user_id=u.id
-     WHERE cp.chamber_id=$1 AND cp.membership_status='ACTIVE' AND u.role='CONSULTANT' AND u.status='ACTIVE'`,
+     WHERE cp.chamber_id=$1 AND cp.membership_status='ACTIVE' AND u.role IN ('CONSULTANT','ADVOCATE') AND u.status='ACTIVE'`,
     [req.user.chamber_id]
   );
   for(const member of members.rows) await pool.query(
@@ -699,7 +709,7 @@ app.get('/api/chamber/consultants/verification', requireAuth, requireRole('CHAMB
             cp.membership_status, cp.membership_accepted_at
      FROM consultant_profiles cp
      JOIN users u ON u.id = cp.user_id
-     WHERE cp.chamber_id = $1 AND u.role = 'CONSULTANT' AND u.status = 'ACTIVE'
+     WHERE cp.chamber_id = $1 AND u.role IN ('CONSULTANT','ADVOCATE') AND u.status = 'ACTIVE'
        AND cp.verification_status = 'PENDING'
      ORDER BY u.created_at ASC LIMIT 500`,
     [req.user.chamber_id]
@@ -771,7 +781,7 @@ app.post('/api/chamber/memberships/invite', requireAuth, requireRole('CHAMBER'),
     return res.status(400).json({ error: 'INVALID_CONSULTANT', message: 'Выберите консультанта.' });
   }
   const consultant = await pool.query(
-    "SELECT u.id FROM users u JOIN consultant_profiles cp ON cp.user_id = u.id WHERE u.id = $1 AND u.role = 'CONSULTANT' AND u.status = 'ACTIVE' AND cp.membership_status <> 'ACTIVE'",
+    "SELECT u.id FROM users u JOIN consultant_profiles cp ON cp.user_id = u.id WHERE u.id = $1 AND u.role IN ('CONSULTANT','ADVOCATE') AND u.status = 'ACTIVE' AND cp.membership_status <> 'ACTIVE'",
     [consultantId]
   );
   if (!consultant.rows[0]) return res.status(404).json({ error: 'CONSULTANT_NOT_FOUND' });
@@ -922,7 +932,7 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
     );
     return res.json({ requests: result.rows });
   }
-  if (req.user.role === 'CONSULTANT') {
+  if (['CONSULTANT','ADVOCATE'].includes(req.user.role)) {
     const result = await pool.query(
       `SELECT r.id, r.client_id, r.assigned_consultant_id, r.title, r.description, r.category, r.budget_min, r.budget_max,
               r.region, r.service_format, r.status, r.created_at,
@@ -1775,7 +1785,7 @@ app.get('/api/consultants/match', requireAuth, asyncRoute(async (req,res) => {
      + LEAST(cp.experience_years,10)*2 + LEAST(COALESCE(rv.average_rating,0),10)*1.5)::numeric(5,1) AS match_score
     FROM consultant_profiles cp JOIN users u ON u.id=cp.user_id LEFT JOIN chambers c ON c.id=cp.chamber_id
     LEFT JOIN LATERAL (SELECT COUNT(*) AS review_count,AVG(rating) AS average_rating FROM service_reviews WHERE subject_id=u.id) rv ON TRUE
-    WHERE u.status='ACTIVE' AND u.role='CONSULTANT' ORDER BY match_score DESC,average_rating DESC,review_count DESC,u.full_name LIMIT 100`,
+    WHERE u.status='ACTIVE' AND u.role IN ('CONSULTANT','ADVOCATE') ORDER BY match_score DESC,average_rating DESC,review_count DESC,u.full_name LIMIT 100`,
     [category,region,format]);
   res.json({consultants:result.rows,criteria:{category,region,format}});
 }));
@@ -1821,7 +1831,7 @@ app.post('/api/consultations/book', requireAuth, requireRole('CLIENT'), asyncRou
 }));
 
 app.get('/api/consultations/mine', requireAuth, asyncRoute(async (req,res) => {
-  if(!['CLIENT','CONSULTANT'].includes(req.user.role)) return res.status(403).json({error:'ROLE_FORBIDDEN'});
+  if(!['CLIENT','CONSULTANT','ADVOCATE'].includes(req.user.role)) return res.status(403).json({error:'ROLE_FORBIDDEN'});
   const column=req.user.role==='CLIENT'?'b.client_id':'b.consultant_id';
   const result=await pool.query(`SELECT b.id,b.topic,b.status,b.created_at,b.client_id,b.consultant_id,cl.full_name AS client_name,co.full_name AS consultant_name,
     s.starts_at,s.ends_at,s.service_format,s.location FROM consultation_bookings b JOIN consultation_slots s ON s.id=b.slot_id
