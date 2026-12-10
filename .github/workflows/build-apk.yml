@@ -3,7 +3,7 @@ name: ZanQyzmeti - API tests and Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master, feature/creative-platform-expansion ]
+    branches: [ main, master, feature/creative-platform-expansion, feature/approved-compact-ui-functional-navigation ]
 
 permissions:
   contents: read
