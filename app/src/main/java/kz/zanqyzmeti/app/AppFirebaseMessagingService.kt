@@ -17,6 +17,7 @@ class AppFirebaseMessagingService : FirebaseMessagingService() {
             .edit()
             .putString("pending_fcm_token", token)
             .apply()
+        ApiClient.registerPushToken(token)
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
