@@ -85,6 +85,19 @@ private fun isoDate(daysAhead: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH
 }.format(Date(System.currentTimeMillis() + daysAhead * 24L * 60L * 60L * 1000L))
 
 class MainActivity : ComponentActivity() {
+    private var notificationTab by mutableStateOf("Главная")
+
+    private fun resolveNotificationTab(source: Intent?): String =
+        source?.getStringExtra("destination_tab")?.takeIf {
+            it in listOf("Главная", "Заявки", "Жалобы", "Консультации", "Палаты")
+        } ?: "Главная"
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        notificationTab = resolveNotificationTab(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initializeFirebaseMessaging()
@@ -94,10 +107,8 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7401)
         }
-        val destinationTab = intent?.getStringExtra("destination_tab")?.takeIf {
-            it in listOf("Главная", "Заявки", "Жалобы", "Консультации", "Палаты")
-        } ?: "Главная"
-        setContent { ZanQyzmetiApp(initialTab = destinationTab) }
+        notificationTab = resolveNotificationTab(intent)
+        setContent { ZanQyzmetiApp(initialTab = notificationTab) }
     }
 
     private fun ensureNotificationChannel() {
@@ -298,7 +309,7 @@ private fun JSONObject.money(field: String): String {
 @Composable
 fun ZanQyzmetiApp() {
     var user by remember { mutableStateOf<JSONObject?>(null) }
-    var tab by remember { mutableStateOf(initialTab) }
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
     var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
