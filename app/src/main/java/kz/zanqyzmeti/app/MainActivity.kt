@@ -423,7 +423,7 @@ fun ZanQyzmetiApp() {
                                         "Заявки" -> Icons.Default.Assignment
                                         "Консультанты" -> Icons.Default.Person
                                         "Профиль" -> Icons.Default.Person
-                                        "Ещё" -> Icons.Default.MoreHoriz
+                                        "Ещё" -> Icons.Default.Assignment
                                         else -> Icons.Default.Home
                                     }, contentDescription = item)
                                 },
@@ -750,10 +750,10 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
         add(Triple("Жалобы", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
         add(Triple("Палаты", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
         if (role in listOf("CLIENT", "CONSULTANT")) {
-            add(Triple("Консультации", "Запись на встречу и управление расписанием", Icons.Default.Event))
+            add(Triple("Консультации", "Запись на встречу и управление расписанием", Icons.Default.Assignment))
         }
         add(Triple("Помощник", "Предварительно определить правовую тему и список документов", Icons.Default.Gavel))
-        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.MenuBook))
+        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.Gavel))
     }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
