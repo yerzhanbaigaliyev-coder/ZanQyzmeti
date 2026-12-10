@@ -388,9 +388,15 @@ fun ZanQyzmetiApp() {
                         onSuccess = { response ->
                             ApiClient.token = response.optString("token")
                             ApiClient.call("GET", "/api/auth/me", onSuccess = { me ->
-                                user = me.optJSONObject("user")
-                                tab = "Главная"
-                                statusText = response.optString("message", "Вы вошли в приложение.")
+                                val signedInUser = me.optJSONObject("user")
+                                if (signedInUser?.optString("role") == "ADMIN") {
+                                    ApiClient.token = null
+                                    statusText = "Администратор не использует мобильное приложение. Служебные функции доступны отдельно."
+                                } else {
+                                    user = signedInUser
+                                    tab = "Главная"
+                                    statusText = response.optString("message", "Вы вошли в приложение.")
+                                }
                                 busy = false
                             }, onError = ::notifyError)
                         },
