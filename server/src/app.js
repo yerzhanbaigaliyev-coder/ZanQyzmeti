@@ -348,13 +348,13 @@ app.get('/api/messages/unread-count', requireAuth, asyncRoute(async (req,res) =>
        )::int AS complaint_messages_count,
        (SELECT COUNT(*) FROM chamber_consultant_messages ccm
         WHERE ccm.sender_id<>$1
-          AND ((req.user.role='CHAMBER' AND ccm.chamber_id=req.user.chamber_id)
-            OR (req.user.role IN ('CONSULTANT','ADVOCATE') AND ccm.consultant_id=$1))
+          AND (($2='CHAMBER' AND ccm.chamber_id=$3)
+            OR ($2 IN ('CONSULTANT','ADVOCATE') AND ccm.consultant_id=$1))
           AND NOT EXISTS (
             SELECT 1 FROM chamber_consultant_message_reads cmr
             WHERE cmr.message_id=ccm.id AND cmr.user_id=$1
           ))::int AS chamber_messages_count`,
-    [req.user.id]
+    [req.user.id,req.user.role,req.user.chamber_id || null]
   );
   const counts = result.rows[0] || {};
   const direct = Number(counts.direct_messages_count || 0);
