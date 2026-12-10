@@ -968,10 +968,10 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
     val entries = buildList {
         add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
         add(Triple("Палаты юридических консультантов", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
-        if (role in listOf("CLIENT", "CONSULTANT")) {
+        if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
             add(Triple("Юридические консультации", "Запись на встречу и управление расписанием", Icons.Default.Gavel))
         }
-        add(Triple("Помощник AI", "Предварительно определить правовую тему и список документов", Icons.Default.Person))
+        add(Triple("Помощник AI", "Полноценный диалог с поиском по официальным источникам", Icons.Default.Person))
         add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.Home))
         add(Triple("О приложении", "Возможности платформы «Заң Қызметі»", Icons.Default.Assignment))
         add(Triple("Поддержка", "Помощь по работе с платформой", Icons.Default.Refresh))
@@ -1654,7 +1654,7 @@ private fun HomeScreen(
                             Text("Правовая информация", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
-                    if (role in listOf("CLIENT", "CONSULTANT")) {
+                    if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
                         Card(onClick = onConsultations, modifier = Modifier.weight(1f), shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = Color.White)) {
                             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1927,7 +1927,7 @@ private fun RequestCard(
                 } else if (item.optString("completion_status") == "CONFIRMED") {
                     OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить клиента") }
                 }
-            } else if (role == "CONSULTANT") {
+            } else if (role in listOf("CONSULTANT", "ADVOCATE")) {
                 Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
                     Text(if (item.optBoolean("my_proposal")) "Вы уже откликнулись" else "Предложить цену")
                 }
@@ -2022,7 +2022,7 @@ private fun ChambersScreen(
         if (role == "CHAMBER") ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
             chamberAnnouncements = it.optJSONArray("announcements").objects()
         }, onError = {})
-        if (role == "CONSULTANT") {
+        if (role in listOf("CONSULTANT", "ADVOCATE")) {
             ApiClient.call("GET", "/api/consultant/chamber-announcements", onSuccess = {
                 chamberAnnouncements = it.optJSONArray("announcements").objects()
             }, onError = {})
@@ -2623,7 +2623,12 @@ private fun ProfileScreen(
                     Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
-                    if (role == "CONSULTANT") {
+                    if (role in listOf("CONSULTANT", "ADVOCATE")) {
+                        if (role == "ADVOCATE") {
+                            Text("Номер лицензии адвоката: " + advocateLicenseNumber.ifBlank { "не указан" }, color = Navy, fontSize = 12.sp)
+                            Text("Дата выдачи лицензии: " + advocateLicenseIssuedAt.ifBlank { "не указана" }, color = Color.Gray, fontSize = 11.sp)
+                            Text("Проверка проводится уполномоченной палатой внутри платформы. Государственные реестры не подключаются.", color = Color.Gray, fontSize = 10.sp)
+                        }
                         Text("Согласование палатой: ${verificationStatusLabel(user.optString("verification_status", "PENDING"))}", color = if (user.optString("verification_status") == "VERIFIED") Blue else Red, fontSize = 12.sp)
                         Text("Палата: " + user.optString("consultant_chamber_name").takeUnless { it.isNullOrBlank() || it == "null" }.orEmpty().ifBlank { "не выбрана — подайте заявку на вступление в разделе «Палаты»" }, color = Color.Gray, fontSize = 11.sp)
                         val verificationNote = user.optString("verification_note")
@@ -2633,7 +2638,7 @@ private fun ProfileScreen(
                 }
             }
         }
-        if (role == "CONSULTANT") {
+        if (role in listOf("CONSULTANT", "ADVOCATE")) {
             item {
                 Text("Профессиональный профиль", color = Navy, fontWeight = FontWeight.Bold)
                 OutlinedTextField(registration, { registration = it }, label = { Text("Регистрационный номер") }, modifier = Modifier.fillMaxWidth())
@@ -2670,7 +2675,7 @@ private fun ProfileScreen(
                 Text("Статус проверки палаты отображается выше. Изменение контактных и публичных сведений само по себе не отменяет уже принятое палатой решение.", color = Color.Gray, fontSize = 11.sp)
             }
         }
-        if (role == "CONSULTANT") {
+        if (role in listOf("CONSULTANT", "ADVOCATE")) {
             item {
                 Text("Выписка о членстве в палате", color = Navy, fontWeight = FontWeight.Bold)
                 val membershipDate = user.optString("membership_accepted_at").takeIf { it.isNotBlank() && it != "null" }?.take(10)
