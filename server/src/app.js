@@ -334,13 +334,14 @@ app.post('/api/chamber/documents', requireAuth, requireRole('CHAMBER'), asyncRou
 app.get('/api/profiles/:id/documents', asyncRoute(async (req,res) => {
   const owner=await pool.query("SELECT id, role FROM users WHERE id=$1 AND role IN ('CLIENT','CONSULTANT','ADVOCATE') AND status='ACTIVE'",[req.params.id]);
   if(!owner.rows[0]) return res.status(404).json({error:'PROFILE_NOT_FOUND'});
+  const ownerType = owner.rows[0].role === 'ADVOCATE' ? 'CONSULTANT' : owner.rows[0].role;
   const result=await pool.query(
     `SELECT d.id,d.document_name,d.mime_type,d.size_bytes,d.created_at,
             (d.id=cp.membership_certificate_document_id) AS is_membership_certificate
      FROM profile_documents d
      LEFT JOIN consultant_profiles cp ON cp.user_id=d.owner_id AND d.owner_type='CONSULTANT'
      WHERE d.owner_type=$2 AND d.owner_id=$1 AND d.visibility='PUBLIC'
-     ORDER BY (d.id=cp.membership_certificate_document_id) DESC,d.created_at DESC`,[req.params.id,owner.rows[0].role]);
+     ORDER BY (d.id=cp.membership_certificate_document_id) DESC,d.created_at DESC`,[req.params.id,ownerType]);
   res.json({documents:result.rows});
 }));
 
@@ -373,7 +374,7 @@ app.delete('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
 }));
 
 app.get('/api/profile-documents/:id/url', requireAuth, asyncRoute(async (req,res) => {
-  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role==='ADVOCATE'?'CONSULTANT':req.user.role;
   const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
   const result=await pool.query(
     `SELECT storage_path FROM profile_documents
@@ -500,7 +501,7 @@ app.get('/api/chamber/announcements', requireAuth, requireRole('CHAMBER'), async
   );
   res.json({announcements:result.rows});
 }));
-app.get('/api/consultant/chamber-announcements', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.get('/api/consultant/chamber-announcements', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   const result=await pool.query(
     `SELECT a.id,a.title,a.body,a.created_at,c.name AS chamber_name
      FROM chamber_announcements a JOIN consultant_profiles cp ON cp.chamber_id=a.chamber_id
@@ -925,11 +926,14 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
               AND NOT EXISTS (SELECT 1 FROM service_message_reads mr WHERE mr.message_id=m.id AND mr.user_id=$1)
          )::int AS unread_messages_count,
          sa.id AS agreement_id, sa.status AS agreement_status, sa.deadline_at AS agreement_deadline_at,
+         sa.amount AS agreement_amount, sa.payment_timing AS agreement_payment_timing,
+         latest_payment.id AS payment_id, latest_payment.status AS payment_status,
          ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
          sc.id AS completion_id, sc.status AS completion_status
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id=r.id
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       LEFT JOIN LATERAL (SELECT id,status FROM service_payments WHERE request_id=r.id ORDER BY created_at DESC LIMIT 1) latest_payment ON TRUE
        LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
        WHERE r.client_id = $1 ORDER BY r.created_at DESC`,
       [req.user.id]
@@ -946,11 +950,14 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
               )::int AS unread_messages_count,
               EXISTS(SELECT 1 FROM proposals p WHERE p.request_id = r.id AND p.consultant_id = $1) AS my_proposal,
               sa.id AS agreement_id, sa.status AS agreement_status, sa.deadline_at AS agreement_deadline_at,
+              sa.amount AS agreement_amount, sa.payment_timing AS agreement_payment_timing,
+              latest_payment.id AS payment_id, latest_payment.status AS payment_status,
               ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
               sc.id AS completion_id, sc.status AS completion_status
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id=r.id
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       LEFT JOIN LATERAL (SELECT id,status FROM service_payments WHERE request_id=r.id ORDER BY created_at DESC LIMIT 1) latest_payment ON TRUE
        LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
        WHERE r.status = 'OPEN' OR (r.status IN ('ASSIGNED','CLOSED') AND r.assigned_consultant_id = $1)
        ORDER BY r.created_at DESC LIMIT 100`,
