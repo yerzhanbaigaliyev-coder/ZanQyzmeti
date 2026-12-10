@@ -345,14 +345,29 @@ app.get('/api/messages/unread-count', requireAuth, asyncRoute(async (req,res) =>
             SELECT 1 FROM users cu WHERE cu.id=$1 AND cu.role='CHAMBER' AND cu.chamber_id=co.chamber_id
           ))
           AND NOT EXISTS (SELECT 1 FROM complaint_message_reads cr WHERE cr.message_id=cm.id AND cr.user_id=$1)
-       )::int AS complaint_messages_count`,
+       )::int AS complaint_messages_count,
+       (SELECT COUNT(*) FROM chamber_consultant_messages ccm
+        WHERE ccm.sender_id<>$1
+          AND ((req.user.role='CHAMBER' AND ccm.chamber_id=req.user.chamber_id)
+            OR (req.user.role IN ('CONSULTANT','ADVOCATE') AND ccm.consultant_id=$1))
+          AND NOT EXISTS (
+            SELECT 1 FROM chamber_consultant_message_reads cmr
+            WHERE cmr.message_id=ccm.id AND cmr.user_id=$1
+          ))::int AS chamber_messages_count`,
     [req.user.id]
   );
   const counts = result.rows[0] || {};
   const direct = Number(counts.direct_messages_count || 0);
   const service = Number(counts.service_messages_count || 0);
   const complaints = Number(counts.complaint_messages_count || 0);
-  res.json({direct_messages_count:direct,service_messages_count:service,complaint_messages_count:complaints,total:direct+service+complaints});
+  const chamber = Number(counts.chamber_messages_count || 0);
+  res.json({
+    direct_messages_count:direct,
+    service_messages_count:service,
+    complaint_messages_count:complaints,
+    chamber_messages_count:chamber,
+    total:direct+service+complaints+chamber
+  });
 }));
 
 app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
@@ -650,6 +665,13 @@ app.get('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async (
   const allowed=(req.user.role==='CHAMBER' || (['CONSULTANT','ADVOCATE'].includes(req.user.role) && req.user.id===consultantId)) &&
     await chamberConsultantPair(chamberId,consultantId);
   if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Переписка доступна только палате и её действующему члену.'});
+  await pool.query(
+    `INSERT INTO chamber_consultant_message_reads(message_id,user_id)
+     SELECT m.id,$3 FROM chamber_consultant_messages m
+     WHERE m.chamber_id=$1 AND m.consultant_id=$2 AND m.sender_id<>$3
+     ON CONFLICT(message_id,user_id) DO NOTHING`,
+    [chamberId,consultantId,req.user.id]
+  );
   const result=await pool.query(
     `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,u.role AS sender_role
      FROM chamber_consultant_messages m JOIN users u ON u.id=m.sender_id
