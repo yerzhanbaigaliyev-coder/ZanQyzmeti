@@ -13,14 +13,93 @@ import {
 } from './validation.js';
 import { config } from './config.js';
 import { saveProfileDocument, createDocumentSignedUrl, deleteStoredDocument } from './documentStorage.js';
-import { generateLegalConsultation } from './aiConsultation.js';
 import { sendPushToUser } from './firebasePush.js';
 import { createFreedomPayCheckout, createProviderOrderId, getFreedomPayPaymentStatus, verifyFreedomPaySignature, parseFreedomPayXml, paymentResultXml, freedomPayEnabled } from './freedomPay.js';
 
 const app = express();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
-const aiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
+const helperLimiter = rateLimit({ windowMs: 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
+
+function buildFreeHelperAnswer(question, relatedArticles = []) {
+  const value = String(question || '').toLocaleLowerCase('ru');
+  const kazakh = /[әғқңөұүһі]/i.test(value) || /\\b(және|үшін|қалай|қандай|еңбек|жалақы|өтініш)\\b/i.test(value);
+  const topics = [
+    {
+      name: 'Семейное право',
+      keys: ['развод','алименты','ребен','ребён','брак','опека','ажырас','алимент','бала','қамқор'],
+      actions: ['Зафиксируйте важные даты и договорённости между сторонами.','Подготовьте документы о браке, детях, доходах и расходах, а также относящуюся к вопросу переписку.','Отдельно запишите, о чём необходимо договориться: место проживания ребёнка, содержание, порядок общения или раздел имущества.'],
+      ask: 'Уточните, пожалуйста: вопрос касается развода, алиментов, определения места проживания ребёнка или раздела имущества?'
+    },
+    {
+      name: 'Трудовое право',
+      keys: ['работ','увольнен','зарплат','трудов','жұмыс','еңбек','жалақы'],
+      actions: ['Сохраните трудовой договор, приказы, расчётные листы и банковские выписки.','Запишите даты работы, обращений к работодателю и получения ответов.','Направляйте обращения в письменной форме и сохраняйте подтверждение отправки.'],
+      ask: 'Уточните: речь о задержке зарплаты, увольнении, отпуске, дисциплинарном взыскании или изменении условий труда?'
+    },
+    {
+      name: 'Договоры, долги и возмещение ущерба',
+      keys: ['долг','займ','заём','кредит','договор','расписк','ущерб','ақша','қарыз','несие'],
+      actions: ['Соберите договор, расписку, чеки, банковские переводы и переписку.','Составьте хронологию: когда возникло обязательство, какие платежи внесены и какие требования направлялись.','Не подписывайте новые соглашения и акты, содержание которых вам непонятно.'],
+      ask: 'Уточните: спор связан с возвратом долга, кредитом, нарушением договора или возмещением ущерба?'
+    },
+    {
+      name: 'Жилищное право',
+      keys: ['квартир','жиль','ипотек','аренд','тұрғын үй','пәтер'],
+      actions: ['Подготовьте документы о собственности или договор аренды.','Сохраните квитанции, акты, уведомления, фотографии и переписку по спору.','Запишите, кто участвует в споре и какие действия уже предпринимались.'],
+      ask: 'Уточните: вопрос касается аренды, выселения, права собственности, коммунальных услуг или ипотеки?'
+    },
+    {
+      name: 'Административные вопросы и обращения в госорганы',
+      keys: ['штраф','полици','госорган','административ','постановлен','айыппұл','полиция','әкімшілік'],
+      actions: ['Сохраните постановление, протокол, уведомление и доказательство даты их получения.','Запишите орган, должностное лицо и номер документа.','Проверьте срок и порядок обжалования именно для данного вида решения: сроки могут отличаться.'],
+      ask: 'Уточните: вы обжалуете штраф, действие должностного лица, отказ госоргана или другое решение?'
+    },
+    {
+      name: 'Суд и исполнительное производство',
+      keys: ['суд','иск','апелляц','исполнитель','пристав','арест','взыскан','сот','сот орындаушы','атқаруш'],
+      actions: ['Подготовьте судебный акт, исполнительный документ и постановления судебного исполнителя.','Сохраните уведомления, выписки по счетам и подтверждения платежей.','Зафиксируйте даты вручения документов и ближайшие указанные в них сроки.'],
+      ask: 'Уточните: дело ещё рассматривается в суде или уже исполняется судебное решение?'
+    },
+    {
+      name: 'Права потребителей',
+      keys: ['потребител','магазин','товар','услуг','возврат','сапасыз','тауар','тұтынушы'],
+      actions: ['Сохраните чек, договор, гарантию, заказ и переписку с продавцом или исполнителем.','Сфотографируйте недостаток товара или зафиксируйте факт ненадлежащей услуги.','Направьте продавцу или исполнителю письменное требование и сохраните подтверждение получения.'],
+      ask: 'Уточните: проблема связана с возвратом денег, некачественным товаром или ненадлежащей услугой?'
+    }
+  ];
+  const selected = topics.find((topic) => topic.keys.some((key) => value.includes(key)));
+  const title = selected?.name || (kazakh ? 'Жалпы құқықтық сұрақ' : 'Общий правовой вопрос');
+  const actions = selected?.actions || [
+    'Кратко запишите, что произошло, где и когда, и чего вы хотите добиться.',
+    'Соберите договоры, решения, уведомления, чеки и переписку, относящиеся к ситуации.',
+    'Отметьте все даты получения документов и сроки, указанные в них.',
+    'Не передавайте посторонним пароли, SMS-коды и доступ к банковским приложениям.'
+  ];
+  const ask = selected?.ask || (kazakh
+    ? 'Нақтылау үшін: мәселе қай елде болды және қандай шешімге қол жеткізгіңіз келеді?'
+    : 'Чтобы подсказать следующий шаг, уточните: в какой стране произошла ситуация и какого результата вы хотите добиться?');
+  const articleBlock = relatedArticles.length
+    ? '\\n\\nМатериалы из базы знаний приложения:\\n' + relatedArticles.map((item) => '• ' + item.title + (item.source_url ? ' — ' + item.source_url : '')).join('\\n')
+    : '';
+  if (kazakh) {
+    return {
+      category: title,
+      answer: 'Тегін көмекші — бастапқы анықтамалық ақпарат.\\n\\nҚазір не істеуге болады:\\n' +
+        actions.map((item, index) => (index + 1) + '. ' + item).join('\\n') +
+        '\\n\\nНақтылау сұрағы: ' + ask + articleBlock +
+        '\\n\\nМаңызды: бұл автоматтандырылған анықтамалық жауап, адвокаттың немесе заң консультантының жеке қорытындысы емес. Заңның қолданыстағы редакциясын ресми дереккөзден тексеріңіз.'
+    };
+  }
+  return {
+    category: title,
+    answer: 'Бесплатный помощник — справочная подсказка для первичной ориентации.\\n\\nЧто можно сделать сейчас:\\n' +
+      actions.map((item, index) => (index + 1) + '. ' + item).join('\\n') +
+      '\\n\\nУточняющий вопрос: ' + ask + articleBlock +
+      '\\n\\nВажно: это автоматизированная справочная информация, а не индивидуальное юридическое заключение. Конкретные сроки и нормы проверяйте по действующей редакции законодательства Республики Казахстан или у квалифицированного специалиста.'
+  };
+}
+
 
 app.disable('x-powered-by');
 app.use(helmet());
@@ -1921,11 +2000,11 @@ app.get('/api/assistant/conversations/:id', requireAuth, asyncRoute(async (req,r
   res.json({conversation:conversation.rows[0],messages:messages.rows});
 }));
 
-app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,res) => {
+app.post('/api/assistant/chat', requireAuth, helperLimiter, asyncRoute(async (req,res) => {
   const message=typeof req.body?.message==='string'?req.body.message.trim():'';
   const conversationId=typeof req.body?.conversationId==='string'?req.body.conversationId:null;
   if(message.length<3 || message.length>8000) {
-    return res.status(400).json({error:'INVALID_AI_MESSAGE',message:'Сообщение должно содержать от 3 до 8000 символов.'});
+    return res.status(400).json({error:'INVALID_HELPER_MESSAGE',message:'Сообщение должно содержать от 3 до 8000 символов.'});
   }
 
   let conversation;
@@ -1936,7 +2015,7 @@ app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,re
       [conversationId,req.user.id]
     );
     conversation=found.rows[0];
-    if(!conversation) return res.status(404).json({error:'AI_CONVERSATION_NOT_FOUND'});
+    if(!conversation) return res.status(404).json({error:'HELPER_CONVERSATION_NOT_FOUND'});
   } else {
     const created=await pool.query(
       'INSERT INTO ai_conversations(user_id,title) VALUES($1,$2) RETURNING id,title',
@@ -1947,32 +2026,45 @@ app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,re
   }
 
   try {
-    const previous=await pool.query(
-      'SELECT role,content FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 23',
-      [conversation.id]
-    );
-    const history=previous.rows.reverse().map((item)=>({role:item.role,content:item.content}));
-    history.push({role:'USER',content:message});
-
-    const generated=await generateLegalConsultation(history);
-    const citations=Array.isArray(generated.citations) ? generated.citations.slice(0,12) : [];
+    const normalized = message.toLocaleLowerCase('ru');
+    const categoryPatterns = [
+      ['Семейное право','%семей%'],['Трудовое право','%труд%'],
+      ['Договоры, долги и возмещение ущерба','%договор%'],
+      ['Жилищное право','%жилищ%'],
+      ['Административные вопросы и обращения в госорганы','%административ%'],
+      ['Суд и исполнительное производство','%суд%'],
+      ['Права потребителей','%потребител%']
+    ];
+    const matched = categoryPatterns.find(([name]) => normalized.includes(name.toLocaleLowerCase('ru').split(' ')[0]));
+    const knowledge = await pool.query(
+      `SELECT title,summary,source_url,verified_at FROM knowledge_articles
+       WHERE ($1 <> '' AND category ILIKE $1)
+          OR title ILIKE $2 OR summary ILIKE $2
+       ORDER BY verified_at DESC NULLS LAST, updated_at DESC LIMIT 3`,
+      [matched?.[1] || '', '%' + message.split(/\\s+/).filter((word) => word.length > 4).slice(0,2).join('%') + '%']
+    ).catch(() => ({ rows: [] }));
+    const generated = buildFreeHelperAnswer(message, knowledge.rows || []);
+    const citations = (knowledge.rows || [])
+      .filter((item) => typeof item.source_url === 'string' && item.source_url.startsWith('https://'))
+      .map((item) => ({title:item.title,url:item.source_url}))
+      .slice(0,5);
     const insertedUser=await pool.query(
       "INSERT INTO ai_messages(conversation_id,role,content) VALUES($1,'USER',$2) RETURNING id,role,content,created_at",
       [conversation.id,message]
     );
     const insertedAssistant=await pool.query(
-      "INSERT INTO ai_messages(conversation_id,role,content,model,citations) VALUES($1,'ASSISTANT',$2,$3,$4::jsonb) RETURNING id,role,content,created_at,model,citations",
-      [conversation.id,generated.answer,generated.model,JSON.stringify(citations)]
+      "INSERT INTO ai_messages(conversation_id,role,content,model,citations) VALUES($1,'ASSISTANT',$2,'FREE_HELPER',$3::jsonb) RETURNING id,role,content,created_at,model,citations",
+      [conversation.id,generated.answer,JSON.stringify(citations)]
     );
     await pool.query('UPDATE ai_conversations SET updated_at=NOW() WHERE id=$1',[conversation.id]);
-    await audit(req.user.id,'AI_LEGAL_CONSULTATION','AI_CONVERSATION',conversation.id,{model:generated.model,citationCount:citations.length});
+    await audit(req.user.id,'FREE_LEGAL_HELPER_RESPONSE','AI_CONVERSATION',conversation.id,{category:generated.category});
     res.json({
       conversationId:conversation.id,
       title:conversation.title,
+      category:generated.category,
       userMessage:insertedUser.rows[0],
       assistantMessage:insertedAssistant.rows[0],
-      model:generated.model,
-      disclaimer:'Ответ сформирован ИИ и носит информационный характер, а не заменяет индивидуальное заключение адвоката или юридического консультанта. Источники приведены для самостоятельной проверки. Уточняйте редакцию закона на дату события.'
+      disclaimer:'Бесплатный помощник предоставляет автоматизированную справочную информацию. Это не юридическое заключение и не заменяет консультацию квалифицированного специалиста.'
     });
   } catch(error) {
     if(createdNew) {
@@ -1981,7 +2073,6 @@ app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,re
     throw error;
   }
 }));
-
 app.delete('/api/assistant/conversations/:id', requireAuth, asyncRoute(async (req,res) => {
   const result=await pool.query('DELETE FROM ai_conversations WHERE id=$1 AND user_id=$2 RETURNING id',[req.params.id,req.user.id]);
   if(!result.rows[0]) return res.status(404).json({error:'AI_CONVERSATION_NOT_FOUND'});
