@@ -1327,7 +1327,7 @@ private fun HomeScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(if (chamberRole) "РАССМОТРЕНО" else "ЗАВЕРШЕНО", color = Color(0xFF718096), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         Text(completedCount.toString(), color = Blue, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold)
-                        Text(if (chamberRole) "жалоб закрыто", color = Color.Gray, fontSize = 10.sp)
+                        Text(if (chamberRole) "жалоб закрыто" else "услуг завершено", color = Color.Gray, fontSize = 10.sp)
                     }
                 }
             }
