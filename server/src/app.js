@@ -842,6 +842,10 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
   if (req.user.role === 'CLIENT') {
     const result = await pool.query(
       `SELECT r.*, (SELECT COUNT(*) FROM proposals p WHERE p.request_id = r.id) AS proposals_count,
+         (SELECT COUNT(*) FROM service_messages m
+            WHERE m.request_id=r.id AND m.sender_id <> $1
+              AND NOT EXISTS (SELECT 1 FROM service_message_reads mr WHERE mr.message_id=m.id AND mr.user_id=$1)
+         )::int AS unread_messages_count,
          sa.id AS agreement_id, sa.status AS agreement_status, sa.deadline_at AS agreement_deadline_at,
          ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
          sc.id AS completion_id, sc.status AS completion_status
@@ -858,6 +862,10 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
     const result = await pool.query(
       `SELECT r.id, r.client_id, r.assigned_consultant_id, r.title, r.description, r.category, r.budget_min, r.budget_max,
               r.region, r.service_format, r.status, r.created_at,
+              (SELECT COUNT(*) FROM service_messages m
+                 WHERE m.request_id=r.id AND m.sender_id <> $1
+                   AND NOT EXISTS (SELECT 1 FROM service_message_reads mr WHERE mr.message_id=m.id AND mr.user_id=$1)
+              )::int AS unread_messages_count,
               EXISTS(SELECT 1 FROM proposals p WHERE p.request_id = r.id AND p.consultant_id = $1) AS my_proposal,
               sa.id AS agreement_id, sa.status AS agreement_status, sa.deadline_at AS agreement_deadline_at,
               ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
@@ -959,6 +967,13 @@ app.get('/api/requests/:id/messages', requireAuth, asyncRoute(async (req,res) =>
   const r=rel.rows[0];
   if(!r || ![r.client_id,r.assigned_consultant_id].includes(req.user.id) || !r.assigned_consultant_id)
     return res.status(403).json({error:'CHAT_FORBIDDEN',message:'Чат доступен только клиенту и выбранному консультанту.'});
+  await pool.query(
+    `INSERT INTO service_message_reads(message_id,user_id)
+     SELECT m.id,$2 FROM service_messages m
+     WHERE m.request_id=$1 AND m.sender_id <> $2
+     ON CONFLICT(message_id,user_id) DO NOTHING`,
+    [req.params.id,req.user.id]
+  );
   const result=await pool.query(
     `SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,
             a.id AS attachment_id,a.file_name AS attachment_name,a.mime_type AS attachment_mime
