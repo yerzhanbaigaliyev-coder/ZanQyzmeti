@@ -187,7 +187,8 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE')
                service_id_number, advocate_license_number, advocate_license_issued_at, public_status, membership_accepted_at, membership_certificate_document_id, verification_status, verification_note`,
     [req.user.id, data.registrationNumber ?? null, data.region ?? null,
       data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null,
-      data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null,\n      data.advocateLicenseNumber ?? null, data.advocateLicenseIssuedAt ?? null]
+      data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null,
+      data.advocateLicenseNumber ?? null, data.advocateLicenseIssuedAt ?? null]
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
   res.json({ profile: result.rows[0], message: 'Изменения профиля сохранены.' });
