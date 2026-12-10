@@ -784,43 +784,52 @@ fun ZanQyzmetiApp() {
 @Composable
 private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
     val entries = buildList {
-        add(Triple("Жалобы", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
-        add(Triple("Палаты", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
+        add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Campaign))
+        add(Triple("Палаты юридических консультантов", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
         if (role in listOf("CLIENT", "CONSULTANT")) {
-            add(Triple("Консультации", "Запись на встречу и управление расписанием", Icons.Default.Assignment))
+            add(Triple("Юридические консультации", "Запись на встречу и управление расписанием", Icons.Default.MenuBook))
         }
-        add(Triple("Помощник", "Предварительно определить правовую тему и список документов", Icons.Default.Gavel))
-        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.Gavel))
+        add(Triple("Помощник AI", "Предварительно определить правовую тему и список документов", Icons.Default.SupportAgent))
+        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.CardGiftcard))
+        add(Triple("О приложении", "Возможности платформы «Заң Қызметі»", Icons.Default.Info))
+        add(Triple("Поддержка", "Помощь по работе с платформой", Icons.Default.HeadsetMic))
     }
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Дополнительные разделы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("Выберите функцию — каждая карточка открывает соответствующий рабочий раздел.", color = Color.Gray, fontSize = 12.sp)
-        entries.forEach { (title, description, icon) ->
-            Card(
-                onClick = { onNavigate(title) },
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.size(42.dp).background(SoftBlue, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
+    Column(Modifier.fillMaxSize().background(Pale).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("НАВИГАЦИЯ ПЛАТФОРМЫ", color = Color.White.copy(alpha = .7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("Ещё", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Все дополнительные сервисы в одном месте", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                }
+                Icon(Icons.Default.Apps, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+            Column {
+                entries.forEachIndexed { index, (title, description, icon) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onNavigate(when (title) {
+                            "Жалобы на юристов" -> "Жалобы"
+                            "Палаты юридических консультантов" -> "Палаты"
+                            "Юридические консультации" -> "Консультации"
+                            "Помощник AI" -> "Помощник"
+                            else -> title
+                        }) }.padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(icon, contentDescription = null, tint = Blue)
+                        Box(Modifier.size(42.dp).background(if (index == 0) Color(0xFFFFE8EA) else SoftBlue, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+                            Icon(icon, contentDescription = null, tint = if (index == 0) Red else Blue, modifier = Modifier.size(23.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(title, color = Navy, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(description, color = Color.Gray, fontSize = 10.sp, lineHeight = 13.sp)
+                        }
+                        Text("›", color = Blue, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(title, color = Navy, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(description, color = Color.Gray, fontSize = 11.sp)
-                    }
-                    Text("›", color = Red, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                    if (index != entries.lastIndex) Divider(color = Pale, thickness = 1.dp)
                 }
             }
         }
