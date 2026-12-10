@@ -12,7 +12,7 @@ function decodeXml(value) {
 
 export function parseFreedomPayXml(xml) {
   const result = {};
-  for (const match of String(xml || '').matchAll(/<([a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>/g)) {
+  for (const match of String(xml || '').matchAll(/<(pg_[a-zA-Z0-9_]+)>([\s\S]*?)<\/\1>/g)) {
     result[match[1]] = decodeXml(match[2].trim());
   }
   return result;
@@ -58,10 +58,11 @@ export async function createFreedomPayCheckout({ orderId, amount, description })
   if (config.freedomPayTestMode) params.pg_testing_mode = '1';
   params.pg_sig = freedomPaySignature('init_payment', params);
 
+  const form = new FormData();
+  for (const [key, value] of Object.entries(params)) form.append(key, String(value));
   const response = await fetch('https://api.freedompay.kz/init_payment', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
-    body: new URLSearchParams(params),
+    body: form,
     signal: AbortSignal.timeout(30000)
   });
   const xml = await response.text();
