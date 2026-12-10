@@ -223,28 +223,14 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(complaint.status, 201);
   assert.equal(complaint.body.complaint.chamber_id, chamberId);
 
-  const chamberAccount = await api('/api/admin/chamber-users', 'POST', {
-    fullName: 'CI Chamber Officer',
-    phone: '+7704' + suffix,
-    password: 'Chamber-test-password-123',
-    chamberId
-  }, adminToken);
-  assert.equal(chamberAccount.status, 201);
-
-  const chamberLogin = await api('/api/auth/login', 'POST', {
-    phone: '+7704' + suffix,
-    password: 'Chamber-test-password-123'
-  });
-  assert.equal(chamberLogin.status, 200);
-
-  const inbox = await api('/api/chamber/complaints', 'GET', undefined, chamberLogin.body.token);
+  const inbox = await api('/api/chamber/complaints', 'GET', undefined, chamberToken);
   assert.equal(inbox.status, 200);
   assert.equal(inbox.body.complaints.length, 1);
   assert.equal(inbox.body.complaints[0].id, complaint.body.complaint.id);
 
   const movedToReview = await api('/api/chamber/complaints/' + complaint.body.complaint.id, 'PATCH', {
     status: 'UNDER_REVIEW'
-  }, chamberLogin.body.token);
+  }, chamberToken);
   assert.equal(movedToReview.status, 200);
   assert.equal(movedToReview.body.complaint.status, 'UNDER_REVIEW');
 
