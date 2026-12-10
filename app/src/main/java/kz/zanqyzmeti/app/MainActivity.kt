@@ -1132,6 +1132,8 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
 @Composable
 private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
     val entries = buildList {
+        add(Triple("Сообщения", "Личные переписки с юристами и адвокатами", Icons.Default.ChatBubbleOutline))
+        add(Triple("Каталог юристов", "Найти специалиста и написать ему напрямую", Icons.Default.Person))
         add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
         add(Triple("Палаты юридических консультантов", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
         if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
@@ -1163,6 +1165,7 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
                             "Палаты юридических консультантов" -> "Палаты"
                             "Юридические консультации" -> "Консультации"
                             "Бесплатный помощник" -> "Помощник"
+                            "Каталог юристов" -> "Консультанты"
                             else -> title
                         }) }.padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -3071,6 +3074,90 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
 }
 
 
+
+@Composable
+private fun MessagesScreen(
+    conversations: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onOpen: (JSONObject) -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("ЛИЧНЫЕ ПЕРЕПИСКИ", color = Color.White.copy(alpha = .7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("Сообщения", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Связь с юристами и адвокатами", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                }
+                IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = Color.White) }
+            }
+        }
+        if (conversations.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = Blue, modifier = Modifier.size(42.dp))
+                    Text("Личных переписок пока нет.", color = Color.Gray)
+                    Text("Откройте каталог специалистов и нажмите «Написать».", color = Color.Gray, fontSize = 11.sp)
+                }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(conversations, key = { it.optString("id") }) { item ->
+                    val unread = item.optInt("unread_count", 0)
+                    val roleName = when (item.optString("other_role")) {
+                        "ADVOCATE" -> "Адвокат"
+                        "CHAMBER" -> "Представитель палаты"
+                        else -> "Юридический консультант"
+                    }
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { onOpen(item) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(11.dp)
+                        ) {
+                            Box(
+                                Modifier.size(48.dp).background(SoftBlue, RoundedCornerShape(50)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = Blue, modifier = Modifier.size(27.dp))
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(item.optString("other_name", "Специалист"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    roleName + (item.optString("chamber_name").takeIf { it.isNotBlank() && it != "null" }?.let { " · " + it } ?: ""),
+                                    color = Blue,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    item.optString("last_message").ifBlank { "Начните переписку" },
+                                    color = Color(0xFF68758A),
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            if (unread > 0) {
+                                Box(
+                                    Modifier.size(22.dp).background(Color(0xFF128C4A), RoundedCornerShape(50)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(unread.coerceAtMost(99).toString(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ConsultantDirectoryScreen(
     consultants: List<JSONObject>,
@@ -3634,3 +3721,145 @@ private fun ChatDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
     )
 }
+
+@Composable
+private fun WhatsAppMessageBubble(
+    message: JSONObject,
+    own: Boolean,
+    senderLabel: String = ""
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (own) Arrangement.End else Arrangement.Start
+    ) {
+        Column(
+            Modifier.fillMaxWidth(.86f)
+                .background(
+                    if (own) Color(0xFFD9FDD3) else Color.White,
+                    RoundedCornerShape(16.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            if (!own && senderLabel.isNotBlank()) {
+                Text(senderLabel, color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(message.optString("body"), color = Color(0xFF202C33), fontSize = 13.sp)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    formatTimestamp(message.optString("created_at")).substringAfterLast(" "),
+                    color = Color(0xFF667781),
+                    fontSize = 9.sp
+                )
+                if (own) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (message.optString("read_at").isNotBlank() && message.optString("read_at") != "null") "✓✓" else "✓",
+                        color = Color(0xFF128C7E),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectChatDialog(
+    conversation: JSONObject,
+    user: JSONObject,
+    messages: List<JSONObject>,
+    onRefresh: () -> Unit,
+    onSend: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember(conversation.optString("id")) { mutableStateOf("") }
+    val messageListState = rememberLazyListState()
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) messageListState.animateScrollToItem(messages.lastIndex)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = Color.White,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(conversation.optString("other_name", "Переписка"), color = Navy, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        when (conversation.optString("other_role")) {
+                            "ADVOCATE" -> "Адвокат"
+                            else -> "Юридический консультант"
+                        } + (conversation.optString("chamber_name").takeIf { it.isNotBlank() && it != "null" }?.let { " · " + it } ?: ""),
+                        color = Blue,
+                        fontSize = 10.sp
+                    )
+                }
+                IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = Blue) }
+            }
+        },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 500.dp).imePadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    Modifier.fillMaxWidth().weight(1f),
+                    color = Color(0xFFECE5DD),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    LazyColumn(
+                        state = messageListState,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp, max = 330.dp).padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        items(messages, key = { it.optString("id") }) { message ->
+                            WhatsAppMessageBubble(
+                                message = message,
+                                own = message.optString("sender_id") == user.optString("id")
+                            )
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = { Text("Сообщение…") },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(22.dp),
+                        maxLines = 3,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF128C7E),
+                            focusedLabelColor = Color(0xFF128C7E)
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            val value = draft.trim()
+                            if (value.isNotEmpty()) {
+                                onSend(value)
+                                draft = ""
+                            }
+                        },
+                        enabled = draft.trim().isNotEmpty(),
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF128C4A)),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) { Text("➤", fontSize = 18.sp, color = Color.White) }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
+    )
+}
+
