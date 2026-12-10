@@ -1,6 +1,7 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.content.res.Configuration
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.Manifest
@@ -96,6 +97,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         notificationTab = resolveNotificationTab(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Keep the current Compose tree and authenticated session on orientation changes.
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -229,6 +235,7 @@ private fun statusLabel(value: String): String = when (value.uppercase(Locale.RO
     "CANCELLED" -> "Отменена"
     "REQUESTED" -> "Заявка подана"
     "INVITED" -> "Приглашение получено"
+    "LEFT" -> "Членство прекращено"
     "NONE" -> "Не состоит в палате"
     "PENDING_ACCEPTANCE" -> "Ожидает согласования"
     "DISPUTED" -> "Спор"
@@ -783,6 +790,14 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             onApplyMembership = { chamberId ->
                                 ApiClient.call("POST", "/api/consultants/me/chamber-request", JSONObject().put("chamberId", chamberId),
                                     onSuccess = { statusText = it.optString("message"); reload() },
+                                    onError = ::notifyError)
+                            },
+                            onLeaveMembership = {
+                                ApiClient.call("POST", "/api/consultants/me/chamber-membership/leave", JSONObject(),
+                                    onSuccess = { response ->
+                                        statusText = response.optString("message")
+                                        ApiClient.call("GET", "/api/auth/me", onSuccess = { me -> user = me.optJSONObject("user"); reload() }, onError = ::notifyError)
+                                    },
                                     onError = ::notifyError)
                             },
                             onAcceptInvitation = { id, accept ->
@@ -2027,6 +2042,7 @@ private fun ChambersScreen(
     onMembershipDecision: (String, String) -> Unit,
     onVerificationDecision: (String, String, String) -> Unit,
     onApplyMembership: (String) -> Unit,
+    onLeaveMembership: (String) -> Unit,
     onAcceptInvitation: (String, Boolean) -> Unit,
     onUpdateComplaint: (String) -> Unit,
     onViewConsultantDocuments: (String, String) -> Unit
@@ -2047,6 +2063,7 @@ private fun ChambersScreen(
     var announcementBody by remember { mutableStateOf("") }
     var announcementStatus by remember { mutableStateOf("") }
     var membershipDues by remember { mutableStateOf<JSONObject?>(null) }
+    var leaveMembershipTarget by remember { mutableStateOf<JSONObject?>(null) }
     val context = LocalContext.current
     LaunchedEffect(role, user.optString("id")) {
         if (role == "CHAMBER") ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
@@ -2322,6 +2339,11 @@ private fun ChambersScreen(
                                     OutlinedButton(onClick = { onAcceptInvitation(membership.optString("id"), false) }) { Text("Отклонить") }
                                 }
                             }
+                            if (membership.optString("status") == "ACTIVE") {
+                                OutlinedButton(onClick = { leaveMembershipTarget = membership }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Выйти из этой палаты", color = Red)
+                                }
+                            }
                         }
                     }
                 }
@@ -2440,6 +2462,20 @@ private fun ChambersScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { selectedConsultant = null; consultantProfileInfo = null }) { Text("Закрыть") } }
+        )
+    }
+    leaveMembershipTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { leaveMembershipTarget = null },
+            title = { Text("Выйти из палаты?") },
+            text = { Text("Членство в палате «${target.optString("chamber_name")}» будет прекращено. После этого вы сможете подать заявку в другую палату. История прежнего членства сохранится.") },
+            confirmButton = {
+                Button(onClick = {
+                    onLeaveMembership(target.optString("id"))
+                    leaveMembershipTarget = null
+                }) { Text("Подтвердить выход") }
+            },
+            dismissButton = { TextButton(onClick = { leaveMembershipTarget = null }) { Text("Отмена") } }
         )
     }
     if (chamberChatConsultant != null) {
