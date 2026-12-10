@@ -846,8 +846,22 @@ private fun AuthScreen(
         Modifier.fillMaxSize().background(Pale).verticalScroll(rememberScrollState()).padding(22.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        Text("ЗАҢ ҚЫЗМЕТІ", color = Navy, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Text("Юридическая помощь на понятных и согласованных условиях", color = Color.DarkGray)
+        Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = Navy), elevation = CardDefaults.cardElevation(5.dp)) {
+            Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).background(Color.White.copy(alpha = .14f), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("ПЛАТФОРМА ЮРИДИЧЕСКОЙ ПОМОЩИ", color = Color.White.copy(alpha = .72f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Text("Юридическая помощь на понятных и согласованных условиях", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Box(Modifier.fillMaxWidth().height(4.dp).background(Red, RoundedCornerShape(5.dp)))
+            }
+        }
         Spacer(Modifier.height(22.dp))
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1258,16 +1272,35 @@ private fun RequestsScreen(
     val historyRequests = requests.filter(isCompleted)
     val activeRequests = requests.filterNot(isCompleted)
     val visibleRequests = if (showHistory) historyRequests else activeRequests
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Заявки", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
-                Text(if (role == "CLIENT") "Ваши обращения и предложения специалистов" else "Открытые обращения клиентов", color = Color.Gray, fontSize = 12.sp)
+    Column(Modifier.fillMaxSize().background(Pale).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("МОИ ОБРАЩЕНИЯ", color = Color.White.copy(alpha = .7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("Заявки", fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Text(if (role == "CLIENT") "Ваши обращения и предложения специалистов" else "Открытые обращения клиентов", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                }
+                IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = Color.White) }
             }
-            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(Modifier.weight(1f), color = Color.White, shape = RoundedCornerShape(13.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("ТЕКУЩИЕ", color = Color.Gray, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(activeRequests.size.toString(), color = Navy, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+            Surface(Modifier.weight(1f), color = Color.White, shape = RoundedCornerShape(13.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("ЗАВЕРШЁННЫЕ", color = Color.Gray, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(historyRequests.size.toString(), color = Navy, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
         }
         if (role == "CLIENT") {
-            Button(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("＋ Создать заявку") }
+            Button(onClick = onCreate, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("＋  Создать заявку", fontWeight = FontWeight.Bold) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (showHistory) {
@@ -2049,8 +2082,20 @@ private fun ProfileScreen(
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Профиль", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Navy)
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("ЛИЧНЫЙ КАБИНЕТ", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("Профиль", fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                        Text(roleLabel(role), color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                    }
+                    Box(Modifier.size(46.dp).background(Color.White.copy(alpha = .14f), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(27.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     if (avatarBitmap != null) {
                         Image(bitmap = avatarBitmap!!.asImageBitmap(), contentDescription = "Фото профиля",
@@ -2302,13 +2347,16 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
 
 @Composable
 private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Консультанты", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Каталог юридических консультантов", color = Color.Gray, fontSize = 12.sp)
+    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("ПРОВЕРЕННЫЕ ПРОФИЛИ", color = Color.White.copy(alpha = .7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("Консультанты", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Выберите специалиста для связи", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                }
+                IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = Color.White) }
             }
-            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
         }
         if (consultants.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока нет доступных специалистов.", color = Color.Gray) }
         else LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
