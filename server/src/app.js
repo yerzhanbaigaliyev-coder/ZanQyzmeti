@@ -2026,22 +2026,13 @@ app.post('/api/assistant/chat', requireAuth, helperLimiter, asyncRoute(async (re
   }
 
   try {
-    const normalized = message.toLocaleLowerCase('ru');
-    const categoryPatterns = [
-      ['Семейное право','%семей%'],['Трудовое право','%труд%'],
-      ['Договоры, долги и возмещение ущерба','%договор%'],
-      ['Жилищное право','%жилищ%'],
-      ['Административные вопросы и обращения в госорганы','%административ%'],
-      ['Суд и исполнительное производство','%суд%'],
-      ['Права потребителей','%потребител%']
-    ];
-    const matched = categoryPatterns.find(([name]) => normalized.includes(name.toLocaleLowerCase('ru').split(' ')[0]));
+    const initialAnswer = buildFreeHelperAnswer(message);
+    const searchWords = message.split(/\\s+/).filter((word) => word.length > 4).slice(0,2);
     const knowledge = await pool.query(
       `SELECT title,summary,source_url,verified_at FROM knowledge_articles
-       WHERE ($1 <> '' AND category ILIKE $1)
-          OR title ILIKE $2 OR summary ILIKE $2
+       WHERE category ILIKE $1 OR title ILIKE $2 OR summary ILIKE $2
        ORDER BY verified_at DESC NULLS LAST, updated_at DESC LIMIT 3`,
-      [matched?.[1] || '', '%' + message.split(/\\s+/).filter((word) => word.length > 4).slice(0,2).join('%') + '%']
+      ['%' + initialAnswer.category + '%', '%' + searchWords.join('%') + '%']
     ).catch(() => ({ rows: [] }));
     const generated = buildFreeHelperAnswer(message, knowledge.rows || []);
     const citations = (knowledge.rows || [])
