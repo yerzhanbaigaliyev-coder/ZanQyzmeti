@@ -260,18 +260,18 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(independentConsultant.status, 201);
   const independentConsultantToken = independentConsultant.body.token;
 
-  const membershipRequest = await api('/api/consultants/me/chamber-request', 'POST', {
+  const independentMembershipRequest = await api('/api/consultants/me/chamber-request', 'POST', {
     chamberId: selfChamberId
   }, independentConsultantToken);
-  assert.equal(membershipRequest.status, 201);
-  assert.equal(membershipRequest.body.membership.status, 'REQUESTED');
+  assert.equal(independentMembershipRequest.status, 201);
+  assert.equal(independentMembershipRequest.body.membership.status, 'REQUESTED');
 
   const chamberMemberships = await api('/api/chamber/memberships', 'GET', undefined, selfChamberToken);
   assert.equal(chamberMemberships.status, 200);
   assert.equal(chamberMemberships.body.memberships.length, 1);
-  const membershipId = chamberMemberships.body.memberships[0].id;
+  const independentMembershipId = chamberMemberships.body.memberships[0].id;
 
-  const chamberDecision = await api('/api/chamber/memberships/' + membershipId, 'PATCH', {
+  const chamberDecision = await api('/api/chamber/memberships/' + independentMembershipId, 'PATCH', {
     decision: 'ACCEPT',
     note: 'Membership confirmed by the chamber.'
   }, selfChamberToken);
