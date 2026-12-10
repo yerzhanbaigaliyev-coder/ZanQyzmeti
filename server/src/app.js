@@ -637,7 +637,7 @@ app.post('/api/consultants/me/chamber-request', requireAuth, requireRole('CONSUL
        ON CONFLICT(chamber_id, consultant_id) DO UPDATE SET
          initiated_by = EXCLUDED.initiated_by, status = 'REQUESTED',
          message = NULL, decision_note = NULL, decided_by = NULL, updated_at = NOW()
-       WHERE chamber_memberships.status IN ('REJECTED','REQUESTED')
+       WHERE chamber_memberships.status IN ('REJECTED','REQUESTED','LEFT')
        RETURNING id, chamber_id, consultant_id, status, created_at`,
       [chamberId, req.user.id]
     );
@@ -663,6 +663,42 @@ app.get('/api/consultants/me/chamber-membership', requireAuth, requireRole('CONS
   );
   res.json({ memberships: result.rows });
 }));
+app.post('/api/consultants/me/chamber-membership/leave', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
+  const result = await inTransaction(async (client) => {
+    const profile = await client.query(
+      'SELECT chamber_id, membership_status FROM consultant_profiles WHERE user_id = $1 FOR UPDATE',
+      [req.user.id]
+    );
+    const current = profile.rows[0];
+    if (!current || current.membership_status !== 'ACTIVE' || !current.chamber_id) return null;
+    const membership = await client.query(
+      "SELECT id, chamber_id FROM chamber_memberships WHERE consultant_id = $1 AND chamber_id = $2 AND status = 'ACTIVE' FOR UPDATE",
+      [req.user.id, current.chamber_id]
+    );
+    if (!membership.rows[0]) return null;
+    await client.query(
+      "UPDATE chamber_memberships SET status = 'LEFT', decision_note = 'Членство прекращено по инициативе специалиста', updated_at = NOW() WHERE id = $1",
+      [membership.rows[0].id]
+    );
+    await client.query(
+      "UPDATE chamber_memberships SET status = 'REJECTED', decision_note = 'Заявка или приглашение закрыты после выхода из палаты', updated_at = NOW() WHERE consultant_id = $1 AND status IN ('REQUESTED','INVITED')",
+      [req.user.id]
+    );
+    await client.query(
+      "UPDATE consultant_profiles SET chamber_id = NULL, membership_status = 'NONE', membership_accepted_at = NULL, updated_at = NOW() WHERE user_id = $1",
+      [req.user.id]
+    );
+    return { membershipId: membership.rows[0].id, chamberId: current.chamber_id };
+  });
+  if (!result) return res.status(409).json({ error: 'ACTIVE_MEMBERSHIP_NOT_FOUND', message: 'У вас нет действующего членства, из которого можно выйти.' });
+  await audit(req.user.id, 'CHAMBER_MEMBERSHIP_LEFT', 'CHAMBER_MEMBERSHIP', result.membershipId, { chamberId: result.chamberId });
+  await pool.query(
+    "INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id) SELECT created_by,'CHAMBER_MEMBERSHIP_LEFT','Выход из палаты','Юрист или адвокат прекратил членство в вашей палате.','CHAMBER_MEMBERSHIP',$1 FROM chambers WHERE id = $2 AND created_by IS NOT NULL",
+    [result.membershipId, result.chamberId]
+  );
+  res.json({ message: 'Вы вышли из палаты. Теперь можно выбрать другую палату и подать новую заявку.' });
+}));
+
 
 
 app.put('/api/chamber/memberships/:id/dues', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req,res) => {
