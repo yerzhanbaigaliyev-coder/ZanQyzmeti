@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
 import app from '../src/app.js';
 import { pool } from '../src/db.js';
+import { config } from '../src/config.js';
 
 let server;
 let baseUrl;
@@ -204,6 +205,30 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(assistant.status, 200);
   assert.equal(assistant.body.category, 'Трудовое право');
   assert.ok(assistant.body.disclaimer.includes('не искусственный интеллект'));
+
+  const savedOpenAiKey = config.openAiApiKey;
+  config.openAiApiKey = '';
+  const beforeAi = await api('/api/assistant/conversations', 'GET', undefined, clientToken);
+  assert.equal(beforeAi.status, 200);
+  const unavailableAi = await api('/api/assistant/chat', 'POST', {
+    message: 'Объясните, какие документы нужны для подготовки гражданского иска.'
+  }, clientToken);
+  assert.equal(unavailableAi.status, 503);
+  assert.ok(unavailableAi.body.message.includes('OPENAI_API_KEY'));
+  const afterAi = await api('/api/assistant/conversations', 'GET', undefined, clientToken);
+  assert.equal(afterAi.body.conversations.length, beforeAi.body.conversations.length,
+    'failed AI setup must not leave an empty conversation');
+  config.openAiApiKey = savedOpenAiKey;
+
+  const savedMerchantId = config.freedomPayMerchantId;
+  const savedPaymentSecret = config.freedomPaySecretKey;
+  config.freedomPayMerchantId = '';
+  config.freedomPaySecretKey = '';
+  const paymentNotConfigured = await api('/api/payments/requests/not-a-real-request/checkout', 'POST', {}, clientToken);
+  assert.equal(paymentNotConfigured.status, 503);
+  assert.equal(paymentNotConfigured.body.error, 'PAYMENTS_NOT_CONFIGURED');
+  config.freedomPayMerchantId = savedMerchantId;
+  config.freedomPaySecretKey = savedPaymentSecret;
   const matches = await api('/api/consultants/match?category=Business%20and%20contracts&region=Astana', 'GET', undefined, clientToken);
   assert.equal(matches.status, 200);
   assert.ok(Array.isArray(matches.body.consultants));
