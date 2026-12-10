@@ -620,6 +620,7 @@ fun ZanQyzmetiApp() {
                             user = user!!,
                             requests = requests,
                             onRequests = { tab = "Заявки" },
+                            onConsultantDirectory = { tab = "Консультанты" },
                             onCreate = { createRequest = true },
                             onAssistant = { tab = "Помощник" },
                             onKnowledge = { tab = "База знаний" },
@@ -968,6 +969,7 @@ private fun HomeScreen(
     user: JSONObject,
     requests: List<JSONObject>,
     onRequests: () -> Unit,
+    onConsultantDirectory: () -> Unit,
     onCreate: () -> Unit,
     onAssistant: () -> Unit,
     onKnowledge: () -> Unit,
@@ -1027,7 +1029,7 @@ private fun HomeScreen(
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    HomeServiceTile(Modifier.weight(1f), "⌕", "Консультанты", "Каталог специалистов") { /* destination is available in the bottom navigation */ }
+                    HomeServiceTile(Modifier.weight(1f), "⌕", "Консультанты", "Каталог специалистов", onConsultantDirectory)
                     HomeServiceTile(Modifier.weight(1f), "▤", "Мои заявки", "Статусы и предложения", onRequests)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
