@@ -706,8 +706,8 @@ app.patch('/api/chamber/consultants/:id/verification', requireAuth, requireRole(
   }
   const result = await pool.query(
     `UPDATE consultant_profiles
-     SET verification_status = $3, verification_note = NULLIF($4, ''),
-         verified_at = CASE WHEN $3 = 'VERIFIED' THEN NOW() ELSE NULL END,
+     SET verification_status = $3::varchar(20), verification_note = NULLIF($4::text, ''),
+         verified_at = CASE WHEN $3::varchar(20) = 'VERIFIED'::varchar THEN NOW() ELSE NULL END,
          updated_at = NOW()
      WHERE user_id = $1 AND chamber_id = $2
      RETURNING user_id, verification_status, verification_note, verified_at`,
