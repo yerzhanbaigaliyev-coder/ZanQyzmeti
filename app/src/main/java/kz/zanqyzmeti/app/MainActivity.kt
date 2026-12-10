@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -217,6 +219,7 @@ private fun JSONObject.money(field: String): String {
 fun ZanQyzmetiApp() {
     var user by remember { mutableStateOf<JSONObject?>(null) }
     var tab by remember { mutableStateOf("Главная") }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
     var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -392,34 +395,62 @@ fun ZanQyzmetiApp() {
                 containerColor = Pale,
                 topBar = {
                     Row(
-                        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 18.dp, vertical = 16.dp),
+                        Modifier.fillMaxWidth().background(Navy).padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                            Text("Платформа юридических услуг", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                            Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("Юридические услуги онлайн", color = Color.White.copy(alpha = .82f), fontSize = 10.sp)
                         }
-                        Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                        Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                     }
                 },
                 bottomBar = {
-                    NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Консультанты", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Консультанты", "Жалобы", "Палаты", "Профиль")).forEach { item ->
-                            NavigationBarItem(
-                                selected = tab == item,
-                                onClick = { tab = item; statusText = "" },
-                                icon = {
-                                    Icon(when (item) {
-                                        "Заявки" -> Icons.Default.Assignment
-                                        "Палаты" -> Icons.Default.AccountBalance
-                                        "Жалобы" -> Icons.Default.Assignment
-                                        "Консультанты" -> Icons.Default.Person
-                                        "Профиль" -> Icons.Default.Person
-                                        else -> Icons.Default.Home
-                                    }, contentDescription = item)
-                                },
-                                label = { Text(item) }
-                            )
+                    val role = user!!.optString("role")
+                    val primaryTabs = listOf("Главная", "Заявки", "Консультанты", "Ещё", "Профиль")
+                    val moreTabs = buildList {
+                        add("Жалобы")
+                        if (role != "CLIENT") add("Палаты")
+                        if (role in listOf("CLIENT", "CONSULTANT")) add("Консультации")
+                        add("Помощник")
+                        add("База знаний")
+                    }
+                    NavigationBar(containerColor = Color.White, tonalElevation = 8.dp, windowInsets = WindowInsets.navigationBars) {
+                        primaryTabs.forEach { item ->
+                            val isMore = item == "Ещё"
+                            val selected = if (isMore) tab in moreTabs else tab == item
+                            Box {
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        if (isMore) showMoreMenu = true
+                                        else { tab = item; statusText = ""; showMoreMenu = false }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            when (item) {
+                                                "Заявки" -> Icons.Default.Assignment
+                                                "Консультанты", "Профиль" -> Icons.Default.Person
+                                                "Ещё" -> Icons.Default.MoreHoriz
+                                                else -> Icons.Default.Home
+                                            },
+                                            contentDescription = item
+                                        )
+                                    },
+                                    label = { Text(item, maxLines = 1, fontSize = 10.sp) },
+                                    alwaysShowLabel = true
+                                )
+                                if (isMore) {
+                                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                                        moreTabs.forEach { destination ->
+                                            DropdownMenuItem(
+                                                text = { Text(destination) },
+                                                onClick = { tab = destination; statusText = ""; showMoreMenu = false }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -944,65 +975,133 @@ private fun HomeScreen(
     onRefresh: () -> Unit
 ) {
     val role = user.optString("role")
+    val isClient = role == "CLIENT"
+    val greetingName = user.optString("full_name").substringBefore(" ").ifBlank { "пользователь" }
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Здравствуйте, ${user.optString("full_name", "пользователь")}!", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Navy)
-            Text("Роль: ${roleLabel(role)}", color = Color.Gray)
-        }
-        item {
-            Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
-                Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                    Text("Юридическая помощь на понятных и согласованных условиях", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        if (role == "CLIENT") "Разместите задачу, предложите бюджет и сравните предложения специалистов."
-                        else if (role == "CONSULTANT") "Просматривайте заявки и отправляйте клиентам свои предложения."
-                        else "Рабочий кабинет палаты. Жалобы поступают по подтверждённой привязке консультанта.",
-                        color = Color.White.copy(alpha = .9f)
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Button(
-                        onClick = if (role == "CLIENT") onCreate else onRequests,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Navy)
-                    ) {
-                        Text(if (role == "CLIENT") "Создать заявку" else "Открыть заявки")
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Здравствуйте, $greetingName", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Navy)
+                    Text(roleLabel(role), color = Color.Gray, fontSize = 11.sp)
                 }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (role == "CLIENT") "Мои заявки" else "Обновления", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Navy, modifier = Modifier.weight(1f))
                 IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
             }
         }
         item {
-            Text("Цифровые инструменты", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onAssistant, modifier = Modifier.weight(1f)) { Text("Правовой помощник") }
-                    OutlinedButton(onClick = onKnowledge, modifier = Modifier.weight(1f)) { Text("База знаний") }
-                }
-                if (role in listOf("CLIENT","CONSULTANT")) {
-                    OutlinedButton(onClick = onConsultations, modifier = Modifier.fillMaxWidth()) { Text("Запись и консультации") }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Navy)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(
+                        if (isClient) "Найдите подходящего специалиста" else if (role == "CONSULTANT") "Новые возможности для работы" else "Рабочее пространство палаты",
+                        color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (isClient) "Опишите задачу, укажите бюджет и выберите лучшее предложение."
+                        else if (role == "CONSULTANT") "Просматривайте заявки и предлагайте клиентам условия сотрудничества."
+                        else "Контролируйте обращения, работу консультантов и членство в палате.",
+                        color = Color.White.copy(alpha = .88f), fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = if (isClient) onCreate else onRequests,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 11.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Navy)
+                    ) {
+                        Text(if (isClient) "＋  Создать заявку" else if (role == "CONSULTANT") "Открыть заявки" else "Перейти к обращениям", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
+        item {
+            Text("Сервисы", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Navy)
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    HomeServiceTile(Modifier.weight(1f), "⌕", "Консультанты", "Каталог специалистов") { /* destination is available in the bottom navigation */ }
+                    HomeServiceTile(Modifier.weight(1f), "▤", "Мои заявки", "Статусы и предложения", onRequests)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    HomeServiceTile(Modifier.weight(1f), "⚖", "Правовой помощник", "Определить тему вопроса", onAssistant)
+                    HomeServiceTile(Modifier.weight(1f), "▧", "База знаний", "Полезные материалы", onKnowledge)
+                }
+                if (role in listOf("CLIENT", "CONSULTANT")) {
+                    HomeServiceTile(Modifier.fillMaxWidth(), "◷", "Запись на консультацию", "Выбрать время и специалиста", onConsultations, horizontal = true)
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (isClient) "Последние заявки" else "Последние обновления", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Navy, modifier = Modifier.weight(1f))
+                TextButton(onClick = onRequests, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("Все", fontSize = 12.sp) }
+            }
+        }
         if (requests.isEmpty()) {
-            item { Text("Заявок пока нет. Перейдите в раздел «Заявки», чтобы создать обращение.", color = Color.Gray) }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
+                    Text("Здесь будут отображаться ваши заявки и их текущие статусы.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(14.dp))
+                }
+            }
         } else {
             items(requests.take(3), key = { it.optString("id") }) { item ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                        Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
-                        Text(item.optString("category"), color = Color.Gray, fontSize = 12.sp)
-                        Text("Статус: ${statusLabel(item.optString("status"))}", color = Blue, fontSize = 12.sp)
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(item.optString("title"), color = Navy, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(item.optString("category"), color = Color.Gray, fontSize = 11.sp)
+                        Text(statusLabel(item.optString("status")), color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeServiceTile(
+    modifier: Modifier = Modifier,
+    symbol: String,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    horizontal: Boolean = false
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        if (horizontal) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(Modifier.size(40.dp).background(Pale, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    Text(symbol, color = Blue, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, color = Navy, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(subtitle, color = Color.Gray, fontSize = 10.sp)
+                }
+                Text("›", color = Blue, fontSize = 25.sp)
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().heightIn(min = 112.dp).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(38.dp).background(Pale, RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                    Text(symbol, color = Blue, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+                Text(title, color = Navy, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                Text(subtitle, color = Color.Gray, fontSize = 10.sp, lineHeight = 13.sp, maxLines = 2)
             }
         }
     }
@@ -2040,11 +2139,11 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
 
 @Composable
 private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Консультанты", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Каталог юридических консультантов", color = Color.Gray, fontSize = 12.sp)
+                Text("Консультанты", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text("Каталог специалистов", color = Color.Gray, fontSize = 11.sp)
             }
             IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
         }
@@ -2079,10 +2178,10 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
         else -> "Принимает обращения"
     }
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (avatar != null) Image(bitmap = avatar!!.asImageBitmap(), contentDescription = "Фото юриста", modifier = Modifier.size(58.dp).background(Pale, RoundedCornerShape(29.dp)), contentScale = ContentScale.Crop)
-                else Box(Modifier.size(58.dp).background(Pale, RoundedCornerShape(29.dp)), contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (avatar != null) Image(bitmap = avatar!!.asImageBitmap(), contentDescription = "Фото консультанта", modifier = Modifier.size(52.dp).background(Pale, RoundedCornerShape(29.dp)), contentScale = ContentScale.Crop)
+                else Box(Modifier.size(52.dp).background(Pale, RoundedCornerShape(26.dp)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Person, contentDescription = null, tint = Blue, modifier = Modifier.size(30.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
