@@ -2,6 +2,7 @@ import app from './app.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import bcrypt from 'bcryptjs';
+import { startPushWorker } from './firebasePush.js';
 
 
 async function ensureMembershipSchema() {
@@ -103,6 +104,7 @@ await ensureMembershipSchema();
 await ensureComplaintChatSchema();
 await ensureServiceMessageReadSchema();
 await bootstrapAdmin();
+const pushWorker = startPushWorker();
 
 const server = app.listen(config.port, '0.0.0.0', () => {
   console.log('ZanQyzmeti API listening on port', config.port);
@@ -111,6 +113,7 @@ const server = app.listen(config.port, '0.0.0.0', () => {
 
 async function shutdown(signal) {
   console.log(signal, 'received. Closing API...');
+  if (pushWorker) clearInterval(pushWorker);
   server.close(async () => {
     await pool.end();
     process.exit(0);
