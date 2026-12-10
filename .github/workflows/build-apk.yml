@@ -68,6 +68,10 @@ jobs:
       - name: Build debug APK
         env:
           API_BASE_URL: ${{ vars.API_BASE_URL || 'https://zanqyzmeti-api.onrender.com' }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_APPLICATION_ID: ${{ vars.FIREBASE_APPLICATION_ID }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_SENDER_ID: ${{ vars.FIREBASE_SENDER_ID }}
         run: gradle :app:assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v6
