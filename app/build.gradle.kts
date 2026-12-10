@@ -12,8 +12,8 @@ android {
         applicationId = "kz.zanqyzmeti.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
 
         val configuredApi = project.findProperty("API_BASE_URL")?.toString()?.takeIf { it.isNotBlank() }
             ?: System.getenv("API_BASE_URL")?.takeIf { it.isNotBlank() }
