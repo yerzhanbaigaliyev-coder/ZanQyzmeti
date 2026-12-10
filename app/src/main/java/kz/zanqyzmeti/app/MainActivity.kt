@@ -124,9 +124,9 @@ private fun JSONArray?.objects(): List<JSONObject> {
 }
 
 private fun verificationStatusLabel(value: String): String = when (value.uppercase(Locale.ROOT)) {
-    "PENDING" -> "На проверке"
-    "VERIFIED" -> "Подтверждён"
-    "REJECTED" -> "Отклонён"
+    "PENDING" -> "Ожидает решения палаты"
+    "VERIFIED" -> "Подтверждён палатой"
+    "REJECTED" -> "Отклонён палатой"
     else -> value.ifBlank { "Не проверен" }
 }
 
@@ -232,6 +232,7 @@ fun ZanQyzmetiApp() {
     var complaintMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
     var gratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
     var memberships by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var verificationQueue by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
     var publicConsultants by remember { mutableStateOf(emptyList<JSONObject>()) }
     var ratingAgreement by remember { mutableStateOf<JSONObject?>(null) }
@@ -295,6 +296,9 @@ fun ZanQyzmetiApp() {
             tab == "Палаты" && current.optString("role") == "CHAMBER" ->
                 ApiClient.call("GET", "/api/chamber/memberships", onSuccess = { membershipResponse ->
                     memberships = membershipResponse.optJSONArray("memberships").objects()
+                    ApiClient.call("GET", "/api/chamber/consultants/verification", onSuccess = { reviewResponse ->
+                        verificationQueue = reviewResponse.optJSONArray("consultants").objects()
+                    }, onError = ::notifyError)
                     ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
                         complaints = it.optJSONArray("complaints").objects()
                         ApiClient.call("GET", "/api/chamber/gratitudes", onSuccess = {
@@ -547,6 +551,7 @@ fun ZanQyzmetiApp() {
                             complaints = complaints,
                             gratitudes = gratitudes,
                             memberships = memberships,
+                            verificationQueue = verificationQueue,
                             consultantDirectory = consultantDirectory,
                             onRefresh = ::reload,
                             onSearchConsultants = { query ->
@@ -561,6 +566,12 @@ fun ZanQyzmetiApp() {
                             },
                             onMembershipDecision = { id, decision ->
                                 ApiClient.call("PATCH", "/api/chamber/memberships/$id", JSONObject().put("decision", decision),
+                                    onSuccess = { statusText = it.optString("message"); reload() },
+                                    onError = ::notifyError)
+                            },
+                            onVerificationDecision = { consultantId, decision, note ->
+                                ApiClient.call("PATCH", "/api/chamber/consultants/$consultantId/verification",
+                                    JSONObject().put("status", decision).put("note", note),
                                     onSuccess = { statusText = it.optString("message"); reload() },
                                     onError = ::notifyError)
                             },
@@ -1303,11 +1314,13 @@ private fun ChambersScreen(
     complaints: List<JSONObject>,
     gratitudes: List<JSONObject>,
     memberships: List<JSONObject>,
+    verificationQueue: List<JSONObject>,
     consultantDirectory: List<JSONObject>,
     onRefresh: () -> Unit,
     onSearchConsultants: (String) -> Unit,
     onInvite: (String) -> Unit,
     onMembershipDecision: (String, String) -> Unit,
+    onVerificationDecision: (String, String, String) -> Unit,
     onApplyMembership: (String) -> Unit,
     onAcceptInvitation: (String, Boolean) -> Unit,
     onUpdateComplaint: (String) -> Unit,
@@ -1378,6 +1391,36 @@ private fun ChambersScreen(
         }
         if (isChamber) {
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Text("Согласование юридических консультантов", color = Navy, fontWeight = FontWeight.Bold)
+                    Text("Палата проверяет сведения консультантов, которые выбрали её при регистрации или подали заявку на вступление.", color = Color.Gray, fontSize = 12.sp)
+                }
+                if (verificationQueue.isEmpty()) {
+                    item { Text("Нет профилей, ожидающих решения палаты.", color = Color.Gray, fontSize = 12.sp) }
+                }
+                items(verificationQueue, key = { it.optString("id") }) { candidate ->
+                    var reviewNote by remember(candidate.optString("id")) { mutableStateOf("") }
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(candidate.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                            Text("Телефон: " + candidate.optString("phone"), fontSize = 12.sp)
+                            Text("Регистрационный номер: " + candidate.optString("registration_number").takeUnless { it.isBlank() || it == "null" }.orEmpty().ifBlank { "не указан" }, fontSize = 12.sp)
+                            Text("Регион: " + candidate.optString("region").takeUnless { it.isBlank() || it == "null" }.orEmpty().ifBlank { "не указан" }, fontSize = 12.sp)
+                            Text("Стаж: " + candidate.optInt("experience_years") + " лет", fontSize = 12.sp)
+                            Text("Удостоверение: " + candidate.optString("service_id_number").takeUnless { it.isBlank() || it == "null" }.orEmpty().ifBlank { "не указано" }, fontSize = 12.sp)
+                            Text("Членство: " + statusLabel(candidate.optString("membership_status")), color = Blue, fontSize = 11.sp)
+                            OutlinedTextField(reviewNote, { reviewNote = it }, label = { Text("Комментарий или причина отказа") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                            Button(onClick = { onVerificationDecision(candidate.optString("id"), "VERIFIED", reviewNote) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Подтвердить консультанта")
+                            }
+                            OutlinedButton(onClick = { onVerificationDecision(candidate.optString("id"), "REJECTED", reviewNote) },
+                                enabled = reviewNote.trim().length >= 5, modifier = Modifier.fillMaxWidth()) {
+                                Text("Отклонить с указанием причины")
+                            }
+                            Text("Решение палаты будет направлено консультанту и сохранится в его профиле.", color = Color.Gray, fontSize = 10.sp)
+                        }
+                    }
+                }
                 item {
                     Text("Объявление для членов палаты", color = Navy, fontWeight = FontWeight.Bold)
                     OutlinedTextField(announcementTitle, { announcementTitle = it }, label = { Text("Заголовок") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -1889,7 +1932,8 @@ private fun ProfileScreen(
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
                     if (role == "CONSULTANT") {
-                        Text("Статус проверки: ${verificationStatusLabel(user.optString("verification_status", "PENDING"))}", color = if (user.optString("verification_status") == "VERIFIED") Blue else Red, fontSize = 12.sp)
+                        Text("Согласование палатой: ${verificationStatusLabel(user.optString("verification_status", "PENDING"))}", color = if (user.optString("verification_status") == "VERIFIED") Blue else Red, fontSize = 12.sp)
+                        Text("Палата: " + user.optString("consultant_chamber_name").takeUnless { it.isNullOrBlank() || it == "null" }.orEmpty().ifBlank { "не выбрана — подайте заявку на вступление в разделе «Палаты»" }, color = Color.Gray, fontSize = 11.sp)
                         val verificationNote = user.optString("verification_note")
                         if (verificationNote.isNotBlank() && verificationNote != "null") Text("Комментарий: $verificationNote", color = Color.Gray, fontSize = 11.sp)
                         Text("Членство в палате: ${statusLabel(user.optString("membership_status", "NONE"))}", color = Blue, fontSize = 12.sp)
