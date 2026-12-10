@@ -7,8 +7,10 @@ export const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(180),
   phone,
   password: z.string().min(10).max(100),
-  role: z.enum(['CLIENT', 'CONSULTANT', 'CHAMBER']).default('CLIENT'),
+  role: z.enum(['CLIENT', 'CONSULTANT', 'ADVOCATE', 'CHAMBER']).default('CLIENT'),
   chamberId: z.string().uuid().optional(),
+  advocateLicenseNumber: z.string().trim().min(2).max(120).optional(),
+  advocateLicenseIssuedAt: z.string().date().optional(),
   chamberName: z.string().trim().min(3).max(220).optional(),
   chamberRegion: z.string().trim().min(2).max(160).optional(),
   chamberPhone: phone.optional(),
@@ -30,7 +32,9 @@ export const profileSchema = z.object({
   bio: z.string().trim().max(3000).optional(),
   officeAddress: z.string().trim().max(300).optional(),
   serviceIdNumber: z.string().trim().max(100).optional(),
-  publicStatus: z.enum(['AVAILABLE', 'BUSY', 'UNAVAILABLE']).optional()
+  publicStatus: z.enum(['AVAILABLE', 'BUSY', 'UNAVAILABLE']).optional(),
+  advocateLicenseNumber: z.string().trim().max(120).optional(),
+  advocateLicenseIssuedAt: z.string().date().optional()
 });
 
 export const requestSchema = z.object({
