@@ -416,11 +416,12 @@ fun ZanQyzmetiApp() {
                         add("База знаний")
                     }
                     NavigationBar(containerColor = Color.White, tonalElevation = 8.dp, windowInsets = WindowInsets.navigationBars) {
+                        val navigationRowScope = this
                         primaryTabs.forEach { item ->
                             val isMore = item == "Ещё"
                             val selected = if (isMore) tab in moreTabs else tab == item
                             Box {
-                                NavigationBarItem(
+                                navigationRowScope.NavigationBarItem(
                                     selected = selected,
                                     onClick = {
                                         if (isMore) showMoreMenu = true
