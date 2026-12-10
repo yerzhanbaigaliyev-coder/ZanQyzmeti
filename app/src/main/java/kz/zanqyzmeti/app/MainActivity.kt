@@ -1060,7 +1060,7 @@ private fun InfoScreen(
 private fun AuthScreen(
     busy: Boolean,
     status: String,
-    onAuth: (Boolean, String, String, String, String, String, String, String) -> Unit
+    onAuth: (Boolean, String, String, String, String, String, String, String, String, String) -> Unit
 ) {
     var register by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -1070,6 +1070,8 @@ private fun AuthScreen(
     var chamberName by remember { mutableStateOf("") }
     var chamberRegion by remember { mutableStateOf("") }
     var chamberEmail by remember { mutableStateOf("") }
+    var advocateLicense by remember { mutableStateOf("") }
+    var advocateLicenseDate by remember { mutableStateOf("") }
 
     Column(
         Modifier.fillMaxSize().background(Pale).verticalScroll(rememberScrollState()).padding(22.dp),
@@ -1096,14 +1098,32 @@ private fun AuthScreen(
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(if (register) "Создание аккаунта" else "Войти", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 if (register) {
-                    OutlinedTextField(name, { name = it }, label = { Text(if (role == "CHAMBER") "ФИО руководителя или представителя" else "ФИО") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium)
+                    OutlinedTextField(
+                        name, { name = it },
+                        label = { Text(if (role == "CHAMBER") "ФИО руководителя или представителя" else "ФИО") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true
+                    )
+                    Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium, color = Navy)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
-                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Консультант") })
+                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юр. консультант") })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = role == "ADVOCATE", onClick = { role = "ADVOCATE" }, label = { Text("Адвокат") })
                         FilterChip(selected = role == "CHAMBER", onClick = { role = "CHAMBER" }, label = { Text("Палата") })
+                    }
+                    if (role == "ADVOCATE") {
+                        Text("Сведения об адвокатской лицензии", color = Navy, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            advocateLicense, { advocateLicense = it },
+                            label = { Text("Номер лицензии") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+                        )
+                        OutlinedTextField(
+                            advocateLicenseDate, { advocateLicenseDate = it },
+                            label = { Text("Дата выдачи (ГГГГ-ММ-ДД, необязательно)") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true
+                        )
+                        Text("Сведения проверяет выбранная палата внутри платформы. Подключения к государственным реестрам нет.", color = Color.Gray, fontSize = 11.sp)
                     }
                     if (role == "CHAMBER") {
                         OutlinedTextField(chamberName, { chamberName = it }, label = { Text("Полное название палаты") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -1115,10 +1135,18 @@ private fun AuthScreen(
                 OutlinedTextField(password, { password = it }, label = { Text("Пароль (не менее 10 символов)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
                 if (status.isNotBlank()) Text(status, color = Red, fontSize = 12.sp)
                 Button(
-                    onClick = { onAuth(register, name.trim(), phone.trim(), password, role, chamberName.trim(), chamberRegion.trim(), chamberEmail.trim()) },
+                    onClick = {
+                        onAuth(
+                            register, name.trim(), phone.trim(), password, role,
+                            chamberName.trim(), chamberRegion.trim(), chamberEmail.trim(),
+                            advocateLicense.trim(), advocateLicenseDate.trim()
+                        )
+                    },
                     enabled = !busy && phone.isNotBlank() && password.length >= (if (register) 10 else 1) &&
                         (!register || name.trim().length >= 2) &&
-                        (!register || role != "CHAMBER" || (chamberName.trim().length >= 3 && chamberRegion.trim().length >= 2)),
+                        (!register || role != "CHAMBER" || (chamberName.trim().length >= 3 && chamberRegion.trim().length >= 2)) &&
+                        (!register || role != "ADVOCATE" || advocateLicense.trim().length >= 2) &&
+                        (!register || role != "ADVOCATE" || advocateLicenseDate.isBlank() || Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(advocateLicenseDate.trim())),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (busy) "Подключение к сервису…" else if (register) "Создать аккаунт" else "Войти")
@@ -1130,8 +1158,9 @@ private fun AuthScreen(
                     Text(
                         when (role) {
                             "CLIENT" -> "Клиентский аккаунт создаётся сразу."
-                            "CONSULTANT" -> "Консультант регистрируется самостоятельно. Профессиональный статус и принадлежность к палате отображаются отдельно."
-                            else -> "Палата регистрируется самостоятельно. Сведения о включении в государственный реестр будут отмечены как ожидающие проверки."
+                            "CONSULTANT" -> "Юридический консультант регистрируется самостоятельно. Подтверждение профиля выполняется палатой."
+                            "ADVOCATE" -> "Адвокат регистрируется отдельно от юридического консультанта. Лицензия и профиль рассматриваются палатой."
+                            else -> "Палата регистрируется самостоятельно и проходит внутреннюю проверку платформы."
                         },
                         color = Color.Gray, fontSize = 11.sp
                     )
@@ -1142,42 +1171,113 @@ private fun AuthScreen(
 }
 
 @Composable
-private fun AssistantScreen(result: JSONObject?, busy: Boolean, onAsk: (String) -> Unit) {
-    var question by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun AssistantScreen(
+    conversations: List<JSONObject>,
+    conversationId: String,
+    messages: List<JSONObject>,
+    busy: Boolean,
+    onOpenConversation: (String) -> Unit,
+    onNewConversation: () -> Unit,
+    onAsk: (String) -> Unit
+) {
+    var draft by remember { mutableStateOf("") }
+    Column(
+        Modifier.fillMaxSize().background(Pale).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
-            Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("ПРЕДВАРИТЕЛЬНАЯ ОЦЕНКА", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text("Юридический помощник", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                Text("Опишите ситуацию — система определит предварительную тему и подскажет, какие сведения собрать.", color = Color.White.copy(alpha = .85f), fontSize = 12.sp)
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("ИИ-КОНСУЛЬТАЦИЯ", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("Юридический помощник", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Задавайте уточняющие вопросы, прикрепляйте факты в текстовом виде и продолжайте один диалог.", color = Color.White.copy(alpha = .86f), fontSize = 11.sp)
             }
         }
-        OutlinedTextField(
-            value = question, onValueChange = { question = it },
-            label = { Text("Опишите вашу ситуацию") },
-            modifier = Modifier.fillMaxWidth(), minLines = 4,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Blue, focusedLabelColor = Blue)
-        )
-        Button(
-            onClick = { onAsk(question.trim()) },
-            enabled = question.trim().length >= 10 && !busy,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Red)
-        ) { Text(if (busy) "Обрабатываем…" else "Разобрать ситуацию") }
-        result?.let { data ->
-            Card(colors=CardDefaults.cardColors(containerColor=Color.White)) {
-                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text("Предварительная категория",fontWeight=FontWeight.Bold,color=Navy)
-                    Text(data.optString("category"),color=Blue)
-                    Text("Что подготовить",fontWeight=FontWeight.Bold,color=Navy)
-                    data.optJSONArray("checklist")?.let { arr -> for(i in 0 until arr.length()) Text("• ${arr.optString(i)}") }
-                    Text(data.optString("next_step"))
-                    Text(data.optString("disclaimer"),fontSize=11.sp,color=Red)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("История консультаций", color = Navy, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = onNewConversation) { Text("＋ Новый диалог", color = Red) }
+        }
+        if (conversations.isNotEmpty()) {
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 86.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(conversations, key = { it.optString("id") }) { item ->
+                    val selected = item.optString("id") == conversationId
+                    TextButton(
+                        onClick = { onOpenConversation(item.optString("id")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Blue else Color.DarkGray)
+                    ) {
+                        Text(item.optString("title", "Консультация"), maxLines = 1)
+                    }
                 }
             }
         }
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            if (messages.isEmpty()) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Опишите вашу ситуацию", color = Navy, fontWeight = FontWeight.Bold)
+                            Text("Например: что произошло, когда, какие документы уже есть и какого результата вы ожидаете. Не указывайте пароли, SMS-коды, данные карт и лишние персональные сведения.", color = Color.Gray, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            items(messages, key = { it.optString("id") }) { message ->
+                val assistant = message.optString("role") == "ASSISTANT"
+                Column(
+                    Modifier.fillMaxWidth(if (assistant) 1f else .92f)
+                        .align(if (assistant) Alignment.Start else Alignment.End)
+                        .background(if (assistant) Color.White else SoftBlue, RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(if (assistant) "ИИ-помощник" else "Вы", color = if (assistant) Blue else Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                    Text(message.optString("content"), color = Color.DarkGray, fontSize = 13.sp, lineHeight = 18.sp)
+                    if (assistant && message.optString("model").isNotBlank()) {
+                        Text("ИИ · " + message.optString("model"), color = Color.Gray, fontSize = 9.sp)
+                    }
+                }
+            }
+            if (busy) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("ИИ готовит ответ…", color = Blue, fontSize = 11.sp)
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(8000) },
+                placeholder = { Text("Напишите вопрос…") },
+                modifier = Modifier.weight(1f),
+                maxLines = 5,
+                shape = RoundedCornerShape(16.dp)
+            )
+            Button(
+                onClick = {
+                    val text = draft.trim()
+                    if (text.length >= 3 && !busy) {
+                        onAsk(text)
+                        draft = ""
+                    }
+                },
+                enabled = draft.trim().length >= 3 && !busy,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Red)
+            ) { Text("Отправить") }
+        }
+        Text(
+            "Ответ ИИ — информационная помощь, а не заключение адвоката. Проверяйте актуальность законодательства и не загружайте документы с открытыми персональными данными.",
+            color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
+        )
     }
 }
 
