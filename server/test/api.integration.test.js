@@ -356,7 +356,7 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   const consultantMe = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
   assert.equal(consultantMe.status, 200);
   assert.equal(consultantMe.body.user.membership_status, 'ACTIVE');
-  assert.equal(consultantMe.body.user.consultant_chamber_id, selfChamberId);
+  assert.equal(consultantMe.body.user.consultant_chamber_id, chamberId);
 
   const membershipBasedAccess = await api('/api/requests', 'GET', undefined, independentConsultantToken);
   assert.equal(membershipBasedAccess.status, 200);
