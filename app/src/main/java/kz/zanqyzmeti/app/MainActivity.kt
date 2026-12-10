@@ -1,6 +1,8 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -86,12 +88,29 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initializeFirebaseMessaging()
+        ensureNotificationChannel()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7401)
         }
-        setContent { ZanQyzmetiApp() }
+        val destinationTab = intent?.getStringExtra("destination_tab")?.takeIf {
+            it in listOf("Главная", "Заявки", "Жалобы", "Консультации", "Палаты")
+        } ?: "Главная"
+        setContent { ZanQyzmetiApp(initialTab = destinationTab) }
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    "zanqyzmeti_general",
+                    "Уведомления Заң Қызметі",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply { description = "Сообщения, заявки и изменения статусов" }
+            )
+        }
     }
 
     private fun initializeFirebaseMessaging() {
@@ -279,7 +298,7 @@ private fun JSONObject.money(field: String): String {
 @Composable
 fun ZanQyzmetiApp() {
     var user by remember { mutableStateOf<JSONObject?>(null) }
-    var tab by remember { mutableStateOf("Главная") }
+    var tab by remember { mutableStateOf(initialTab) }
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
     var chambers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var complaints by remember { mutableStateOf(emptyList<JSONObject>()) }
