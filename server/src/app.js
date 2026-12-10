@@ -166,19 +166,16 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT'), asyncRout
        office_address = COALESCE($7, office_address),
        service_id_number = COALESCE($8, service_id_number),
        public_status = COALESCE($9, public_status),
-       verification_status = 'PENDING',
-       verification_note = NULL,
-       verified_at = NULL,
        updated_at = NOW()
      WHERE user_id = $1
      RETURNING user_id, registration_number, region, experience_years, specialties, bio, office_address,
-               service_id_number, public_status, membership_accepted_at, membership_certificate_document_id, verification_status`,
+               service_id_number, public_status, membership_accepted_at, membership_certificate_document_id, verification_status, verification_note`,
     [req.user.id, data.registrationNumber ?? null, data.region ?? null,
       data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null,
       data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null]
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
-  res.json({ profile: result.rows[0], message: 'Профиль сохранён и отправлен на проверку.' });
+  res.json({ profile: result.rows[0], message: 'Изменения профиля сохранены.' });
 }));
 
 
