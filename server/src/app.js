@@ -112,8 +112,10 @@ app.post('/api/auth/register', authLimiter, asyncRoute(async (req, res) => {
     message: user.role === 'CLIENT'
       ? 'Аккаунт клиента создан. Теперь вы можете размещать заявки.'
       : user.role === 'CONSULTANT'
-        ? 'Аккаунт консультанта создан самостоятельно. Выберите палату в разделе «Палаты» или подайте заявку на вступление.'
-        : 'Аккаунт палаты создан. Подтверждение государственного реестра для работы в приложении не требуется.'
+        ? 'Аккаунт юридического консультанта создан. Выберите палату и дождитесь внутренней проверки профиля.'
+        : user.role === 'ADVOCATE'
+          ? 'Аккаунт адвоката создан. Палата проверит сведения о лицензии и профессиональном профиле.'
+          : 'Аккаунт палаты создан. Внутренняя проверка выполняется в приложении, без подключения к государственным реестрам.'
   });
 }));
 
@@ -176,6 +178,8 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE')
        bio = COALESCE($6, bio),
        office_address = COALESCE($7, office_address),
        service_id_number = COALESCE($8, service_id_number),
+       advocate_license_number = COALESCE($10, advocate_license_number),
+       advocate_license_issued_at = COALESCE($11::date, advocate_license_issued_at),
        public_status = COALESCE($9, public_status),
        updated_at = NOW()
      WHERE user_id = $1
@@ -190,7 +194,7 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE')
 }));
 
 
-app.post('/api/consultants/me/membership-certificate', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.post('/api/consultants/me/membership-certificate', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req,res) => {
   const mimeType=req.body?.mimeType;
   const base64=req.body?.base64;
   if(!['application/pdf','image/jpeg','image/png'].includes(mimeType) || typeof base64!=='string')
@@ -216,7 +220,7 @@ app.post('/api/consultants/me/membership-certificate', requireAuth, requireRole(
 
 app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
   const ownerType = req.user.role === 'CHAMBER' ? 'CHAMBER' : req.user.role;
-  if (!['CLIENT','CONSULTANT','CHAMBER'].includes(ownerType)) return res.status(403).json({error:'PROFILE_DOCUMENTS_NOT_ALLOWED'});
+  if (!['CLIENT','CONSULTANT','ADVOCATE','CHAMBER'].includes(ownerType)) return res.status(403).json({error:'PROFILE_DOCUMENTS_NOT_ALLOWED'});
   const ownerId = ownerType === 'CHAMBER' ? req.user.chamber_id : req.user.id;
   if (!ownerId) return res.status(400).json({error:'PROFILE_NOT_READY'});
   const docs = Array.isArray(req.body?.documents) ? req.body.documents : [];
@@ -239,7 +243,7 @@ app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
 }));
 
 app.post('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
-  if (!['CLIENT','CONSULTANT','CHAMBER'].includes(req.user.role)) return res.status(403).json({error:'AVATAR_NOT_ALLOWED'});
+  if (!['CLIENT','CONSULTANT','ADVOCATE','CHAMBER'].includes(req.user.role)) return res.status(403).json({error:'AVATAR_NOT_ALLOWED'});
   const mimeType = req.body?.mimeType;
   const base64 = req.body?.base64;
   if (!['image/jpeg','image/png'].includes(mimeType) || typeof base64 !== 'string') return res.status(400).json({error:'INVALID_AVATAR',message:'Выберите фотографию JPG или PNG.'});
@@ -328,7 +332,7 @@ app.post('/api/chamber/documents', requireAuth, requireRole('CHAMBER'), asyncRou
 }));
 
 app.get('/api/profiles/:id/documents', asyncRoute(async (req,res) => {
-  const owner=await pool.query("SELECT id, role FROM users WHERE id=$1 AND role IN ('CLIENT','CONSULTANT') AND status='ACTIVE'",[req.params.id]);
+  const owner=await pool.query("SELECT id, role FROM users WHERE id=$1 AND role IN ('CLIENT','CONSULTANT','ADVOCATE') AND status='ACTIVE'",[req.params.id]);
   if(!owner.rows[0]) return res.status(404).json({error:'PROFILE_NOT_FOUND'});
   const result=await pool.query(
     `SELECT d.id,d.document_name,d.mime_type,d.size_bytes,d.created_at,
@@ -453,7 +457,7 @@ app.get('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async (
   const chamberId=req.user.role==='CHAMBER' ? req.user.chamber_id :
     ['CONSULTANT','ADVOCATE'].includes(req.user.role) ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
   const consultantId=req.params.id;
-  const allowed=(req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId)) &&
+  const allowed=(req.user.role==='CHAMBER' || (['CONSULTANT','ADVOCATE'].includes(req.user.role) && req.user.id===consultantId)) &&
     await chamberConsultantPair(chamberId,consultantId);
   if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Переписка доступна только палате и её действующему члену.'});
   const result=await pool.query(
@@ -470,7 +474,7 @@ app.post('/api/chamber/consultants/:id/messages', requireAuth, asyncRoute(async 
   const consultantId=req.params.id;
   const chamberId=req.user.role==='CHAMBER' ? req.user.chamber_id :
     req.user.role==='CONSULTANT' ? (await pool.query('SELECT chamber_id FROM consultant_profiles WHERE user_id=$1',[req.user.id])).rows[0]?.chamber_id : null;
-  const allowed=(req.user.role==='CHAMBER' || (req.user.role==='CONSULTANT' && req.user.id===consultantId)) &&
+  const allowed=(req.user.role==='CHAMBER' || (['CONSULTANT','ADVOCATE'].includes(req.user.role) && req.user.id===consultantId)) &&
     await chamberConsultantPair(chamberId,consultantId);
   if(!allowed) return res.status(403).json({error:'CHAMBER_CHAT_FORBIDDEN',message:'Нет доступа к этой переписке.'});
   const saved=await pool.query(
@@ -760,7 +764,7 @@ app.get('/api/chamber/consultants', requireAuth, requireRole('CHAMBER'), asyncRo
     `SELECT u.id, u.full_name, u.phone, cp.region, cp.registration_number,
             cp.experience_years, cp.specialties, cp.membership_status
      FROM users u JOIN consultant_profiles cp ON cp.user_id = u.id
-     WHERE u.role = 'CONSULTANT' AND u.status = 'ACTIVE'
+     WHERE u.role IN ('CONSULTANT','ADVOCATE') AND u.status = 'ACTIVE'
        AND (u.full_name ILIKE $1 OR u.phone ILIKE $1)
        AND cp.membership_status <> 'ACTIVE'
        AND NOT EXISTS (
@@ -963,7 +967,7 @@ app.get('/api/requests/:id', requireAuth, asyncRoute(async (req, res) => {
   if (!item) return res.status(404).json({ error: 'NOT_FOUND', message: 'Заявка не найдена.' });
   const allowed = req.user.role === 'ADMIN' ||
     (req.user.role === 'CLIENT' && item.client_id === req.user.id) ||
-    (req.user.role === 'CONSULTANT' && item.status === 'OPEN');
+    (['CONSULTANT','ADVOCATE'].includes(req.user.role) && item.status === 'OPEN');
   if (!allowed) return res.status(403).json({ error: 'FORBIDDEN', message: 'Нет доступа к этой заявке.' });
   res.json({ request: item });
 }));
@@ -989,7 +993,7 @@ app.get('/api/requests/:id/proposals', requireAuth, asyncRoute(async (req, res) 
   if (!request.rows[0]) return res.status(404).json({ error: 'NOT_FOUND', message: 'Заявка не найдена.' });
   const isOwner = request.rows[0].client_id === req.user.id;
   const isAdmin = req.user.role === 'ADMIN';
-  const isConsultant = req.user.role === 'CONSULTANT';
+  const isConsultant = ['CONSULTANT','ADVOCATE'].includes(req.user.role);
   if (!isOwner && !isAdmin && !isConsultant) {
     return res.status(403).json({ error: 'FORBIDDEN', message: 'Нет доступа к откликам.' });
   }
