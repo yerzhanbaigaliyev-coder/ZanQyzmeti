@@ -336,6 +336,11 @@ fun ZanQyzmetiApp() {
                     statusText = it.optString("notice", "")
                     busy = false
                 }, onError = ::notifyError)
+            tab == "Профиль" ->
+                ApiClient.call("GET", "/api/auth/me", onSuccess = {
+                    user = it.optJSONObject("user")
+                    busy = false
+                }, onError = ::notifyError)
             else -> busy = false
         }
     }
@@ -1415,6 +1420,9 @@ private fun ChambersScreen(
                             Text("Стаж: " + candidate.optInt("experience_years") + " лет", fontSize = 12.sp)
                             Text("Удостоверение: " + candidate.optString("service_id_number").takeUnless { it.isBlank() || it == "null" }.orEmpty().ifBlank { "не указано" }, fontSize = 12.sp)
                             Text("Членство: " + statusLabel(candidate.optString("membership_status")), color = Blue, fontSize = 11.sp)
+                            OutlinedButton(onClick = { onViewConsultantDocuments(candidate.optString("id"), "Документы консультанта") }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Посмотреть документы")
+                            }
                             OutlinedTextField(reviewNote, { reviewNote = it }, label = { Text("Комментарий или причина отказа") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                             Button(onClick = { onVerificationDecision(candidate.optString("id"), "VERIFIED", reviewNote) }, modifier = Modifier.fillMaxWidth()) {
                                 Text("Подтвердить консультанта")
