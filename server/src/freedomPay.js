@@ -119,6 +119,7 @@ export async function getFreedomPayPaymentStatus(orderId) {
     currency: String(result.pg_currency || '').toUpperCase(),
     clearingAmount: result.pg_clearing_amount === undefined ? null : Number(result.pg_clearing_amount),
     refundAmount: result.pg_refund_amount === undefined ? 0 : Number(result.pg_refund_amount),
+    revokedAmount: result.pg_revoked_amount === undefined ? 0 : Number(result.pg_revoked_amount),
     testingMode: result.pg_testing_mode === '1'
   };
 }
