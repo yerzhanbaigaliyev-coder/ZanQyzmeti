@@ -318,4 +318,67 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(membershipBasedAccess.status, 200);
   assert.equal(membershipBasedAccess.body.notice, undefined);
 
+  const advocateRegistration = await api('/api/auth/register', 'POST', {
+    fullName: 'CI Test Advocate',
+    phone: '+7707' + suffix,
+    password,
+    role: 'ADVOCATE',
+    advocateLicenseNumber: 'ADV-CI-' + suffix,
+    advocateLicenseIssuedAt: '2024-02-01'
+  });
+  assert.equal(advocateRegistration.status, 201);
+  assert.equal(advocateRegistration.body.user.role, 'ADVOCATE');
+  const advocateId = advocateRegistration.body.user.id;
+  const advocateToken = advocateRegistration.body.token;
+
+  const advocateMe = await api('/api/auth/me', 'GET', undefined, advocateToken);
+  assert.equal(advocateMe.status, 200);
+  assert.equal(advocateMe.body.user.advocate_license_number, 'ADV-CI-' + suffix);
+
+  const advocatePendingSlot = await api('/api/consultants/me/availability', 'POST', {
+    startsAt: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
+    endsAt: new Date(Date.now() + 49 * 60 * 60 * 1000).toISOString(),
+    serviceFormat: 'ONLINE'
+  }, advocateToken);
+  assert.equal(advocatePendingSlot.status, 403);
+  assert.equal(advocatePendingSlot.body.error, 'CONSULTANT_NOT_VERIFIED');
+
+  const advocateMembershipRequest = await api('/api/consultants/me/chamber-request', 'POST', {
+    chamberId: selfChamberId
+  }, advocateToken);
+  assert.equal(advocateMembershipRequest.status, 201);
+  const advocateMembershipId = advocateMembershipRequest.body.membership.id;
+
+  const advocateMembershipAccepted = await api('/api/chamber/memberships/' + advocateMembershipId, 'PATCH', {
+    decision: 'ACCEPT',
+    note: 'CI advocate membership test'
+  }, selfChamberToken);
+  assert.equal(advocateMembershipAccepted.status, 200);
+
+  const advocateQueue = await api('/api/chamber/consultants/verification', 'GET', undefined, selfChamberToken);
+  assert.equal(advocateQueue.status, 200);
+  assert.ok(advocateQueue.body.consultants.some((item) => item.id === advocateId));
+
+  const advocateVerified = await api('/api/chamber/consultants/' + advocateId + '/verification', 'PATCH', {
+    status: 'VERIFIED',
+    note: 'CI test advocate verification'
+  }, selfChamberToken);
+  assert.equal(advocateVerified.status, 200);
+  assert.equal(advocateVerified.body.profile.verification_status, 'VERIFIED');
+
+  const advocateSlot = await api('/api/consultants/me/availability', 'POST', {
+    startsAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+    endsAt: new Date(Date.now() + 73 * 60 * 60 * 1000).toISOString(),
+    serviceFormat: 'ONLINE'
+  }, advocateToken);
+  assert.equal(advocateSlot.status, 201);
+
+  const pushToken = 'ci-test-fcm-token-' + 'x'.repeat(120);
+  const pushRegistered = await api('/api/push-tokens', 'POST', { token: pushToken, platform: 'ANDROID' }, advocateToken);
+  assert.equal(pushRegistered.status, 200);
+  assert.equal(pushRegistered.body.registered, true);
+  const pushRemoved = await api('/api/push-tokens', 'DELETE', { token: pushToken }, advocateToken);
+  assert.equal(pushRemoved.status, 200);
+  assert.equal(pushRemoved.body.removed, true);
+
 });
