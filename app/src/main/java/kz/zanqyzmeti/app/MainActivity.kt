@@ -392,7 +392,7 @@ fun ZanQyzmetiApp() {
                 }, onError = ::notifyError)
             tab == "Жалобы" && current.optString("role") == "CLIENT" ->
                 ApiClient.call("GET", "/api/complaints/mine", onSuccess = { complaints = it.optJSONArray("complaints").objects(); busy = false }, onError = ::notifyError)
-            tab == "Жалобы" && current.optString("role") == "CONSULTANT" ->
+            tab == "Жалобы" && current.optString("role") in listOf("CONSULTANT", "ADVOCATE") ->
                 ApiClient.call("GET", "/api/consultant/complaints", onSuccess = { complaints = it.optJSONArray("complaints").objects(); busy = false }, onError = ::notifyError)
             tab == "Жалобы" && current.optString("role") == "CHAMBER" ->
                 ApiClient.call("GET", "/api/chamber/complaints", onSuccess = { complaints = it.optJSONArray("complaints").objects(); busy = false }, onError = ::notifyError)
@@ -400,7 +400,7 @@ fun ZanQyzmetiApp() {
                 ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
                     complaints = it.optJSONArray("complaints").objects(); busy = false
                 }, onError = ::notifyError)
-            tab == "Главная" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
+            tab == "Главная" && current.optString("role") in listOf("CLIENT", "CONSULTANT", "ADVOCATE") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
                     requests = it.optJSONArray("requests").objects()
                     statusText = it.optString("notice", "")
@@ -1106,7 +1106,7 @@ private fun AuthScreen(
                     Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium, color = Navy)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
-                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юр. консультант") })
+                        FilterChip(selected = role in listOf("CONSULTANT", "ADVOCATE"), onClick = { role = "CONSULTANT" }, label = { Text("Юр. консультант") })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "ADVOCATE", onClick = { role = "ADVOCATE" }, label = { Text("Адвокат") })
@@ -1361,7 +1361,7 @@ private fun ConsultationsScreen(
                 IconButton(onClick=onRefresh){Icon(Icons.Default.Refresh,contentDescription="Обновить",tint=Color.White)}
             }
         }
-        if(role=="CONSULTANT") {
+        if(role in listOf("CONSULTANT","ADVOCATE")) {
             Text("Укажите свободное время, в которое клиенты смогут записаться на консультацию.",color=Color.Gray,fontSize=12.sp)
             OutlinedTextField(value=startsAt,onValueChange={startsAt=it;slotValidation=""},label={Text("Начало (дд.мм.гггг, чч:мм)")},placeholder={Text("10.12.2026, 10:00")},modifier=Modifier.fillMaxWidth(),singleLine=true)
             OutlinedTextField(value=endsAt,onValueChange={endsAt=it;slotValidation=""},label={Text("Окончание (дд.мм.гггг, чч:мм)")},placeholder={Text("10.12.2026, 11:00")},modifier=Modifier.fillMaxWidth(),singleLine=true)
@@ -1424,7 +1424,7 @@ private fun ConsultationsScreen(
                         Text(if(role=="CLIENT")"Консультант: ${booking.optString("consultant_name")}" else "Клиент: ${booking.optString("client_name")}",fontWeight=FontWeight.Bold,color=Navy)
                         Text(booking.optString("topic"))
                         Text("${formatTimestamp(booking.optString("starts_at"))} · ${statusLabel(booking.optString("status"))}",fontSize=12.sp,color=Blue)
-                        if(role=="CONSULTANT"&&booking.optString("status")=="PENDING") Row {
+                        if(role in listOf("CONSULTANT","ADVOCATE")&&booking.optString("status")=="PENDING") Row {
                             TextButton(onClick={onRespond(booking.optString("id"),"CONFIRMED")}){Text("Подтвердить")}
                             TextButton(onClick={onRespond(booking.optString("id"),"CANCELLED")}){Text("Отменить")}
                         }
@@ -1493,13 +1493,13 @@ private fun HomeScreen(
                     }
                     Text(
                         if (role == "CLIENT") "Найдите своего юридического специалиста"
-                        else if (role == "CONSULTANT") "Ваши знания помогают решать важные вопросы"
+                        else if (role in listOf("CONSULTANT", "ADVOCATE")) "Ваши знания помогают решать важные вопросы"
                         else "Контроль качества юридической помощи",
                         color = Color.White, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold
                     )
                     Text(
                         if (role == "CLIENT") "Опишите задачу, укажите свою цену и выберите подходящее предложение."
-                        else if (role == "CONSULTANT") "Получайте обращения, предлагайте условия и ведите работу с клиентами."
+                        else if (role in listOf("CONSULTANT", "ADVOCATE")) "Получайте обращения, предлагайте условия и ведите работу с клиентами."
                         else "Рассматривайте жалобы, проверяйте специалистов и контролируйте качество услуг.",
                         color = Color.White.copy(alpha = .82f), fontSize = 13.sp, lineHeight = 19.sp
                     )
@@ -1509,7 +1509,7 @@ private fun HomeScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Color.White)
                     ) {
-                        Text(if (role == "CLIENT") "＋  Разместить заявку" else if (role == "CONSULTANT") "Открыть заявки" else "Открыть жалобы",
+                        Text(if (role == "CLIENT") "＋  Разместить заявку" else if (role in listOf("CONSULTANT", "ADVOCATE")) "Открыть заявки" else "Открыть жалобы",
                             fontWeight = FontWeight.Bold)
                     }
                 }
@@ -1718,7 +1718,7 @@ private fun RequestsScreen(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (visibleRequests.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (showHistory) "Завершённых услуг пока нет." else if (role == "CONSULTANT") "Пока нет открытых или принятых заказов." else "Пока нет текущих заявок.", color = Color.Gray)
+                Text(if (showHistory) "Завершённых услуг пока нет." else if (role in listOf("CONSULTANT", "ADVOCATE")) "Пока нет открытых или принятых заказов." else "Пока нет текущих заявок.", color = Color.Gray)
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1829,7 +1829,7 @@ private fun RequestCard(
                     OutlinedButton(onClick = onExtend, modifier = Modifier.fillMaxWidth()) { Text("Запросить продление срока") }
                 }
             }
-            if (role == "CONSULTANT" && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
+            if (role in listOf("CONSULTANT", "ADVOCATE") && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 Text(if (item.optString("status") == "CLOSED") "Заказ завершён" else "Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text(if (unreadMessages > 0) "Открыть чат · $unreadMessages новых" else "Открыть чат с клиентом") }
                 OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы клиента") }
@@ -1899,7 +1899,7 @@ private fun ChambersScreen(
 ) {
     val role = user.optString("role")
     val isChamber = role == "CHAMBER"
-    val isConsultant = role == "CONSULTANT"
+    val isConsultant = role in listOf("CONSULTANT","ADVOCATE")
     var search by remember { mutableStateOf("") }
     var selectedConsultant by remember { mutableStateOf<JSONObject?>(null) }
     var consultantProfileInfo by remember { mutableStateOf<JSONObject?>(null) }
@@ -1953,7 +1953,7 @@ private fun ChambersScreen(
             Text(
                 when (role) {
                     "CHAMBER" -> "Кабинет палаты юридических консультантов"
-                    "CONSULTANT" -> "Палата и членство"
+                    "CONSULTANT", "ADVOCATE" -> "Палата и членство"
                     else -> "Палаты"
                 },
                 fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.weight(1f)
@@ -2382,7 +2382,7 @@ private fun ProfileScreen(
         ApiClient.call("GET", "/api/my/documents", onSuccess = {
             documents = it.optJSONArray("documents").objects()
         }, onError = {})
-        if (role == "CLIENT" || role == "CONSULTANT") {
+        if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
             ApiClient.call("GET", "/api/profiles/${user.optString("id")}/reputation", onSuccess = {
                 ownRating = it.optJSONObject("rating")
                 ownReviews = it.optJSONArray("reviews").objects()
@@ -2582,7 +2582,7 @@ private fun ProfileScreen(
                 if (user.optString("membership_status") != "ACTIVE") Text("Сначала палата должна подтвердить ваше членство.", color = Red, fontSize = 11.sp)
             }
         }
-        if (role == "CLIENT" || role == "CONSULTANT") {
+        if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
             item {
                 Text("Мой рейтинг", color = Navy, fontWeight = FontWeight.Bold)
                 val average = ownRating?.optDouble("average", 0.0) ?: 0.0
@@ -2594,7 +2594,7 @@ private fun ProfileScreen(
                     if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), color = Color.DarkGray, fontSize = 12.sp)
                 }
             }
-            if (role == "CONSULTANT") item {
+            if (role in listOf("CONSULTANT", "ADVOCATE")) item {
                 Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
                 if (receivedGratitudes.isEmpty()) Text("Пока нет благодарностей.", color = Color.Gray, fontSize = 12.sp)
                 receivedGratitudes.forEach { gratitude ->
@@ -3095,6 +3095,7 @@ private fun ProposalsDialog(
 private fun roleLabel(role: String): String = when (role) {
     "CLIENT" -> "Клиент"
     "CONSULTANT" -> "Юридический консультант"
+    "ADVOCATE" -> "Адвокат"
     "CHAMBER" -> "Палата"
     "ADMIN" -> "Администратор"
     else -> role
