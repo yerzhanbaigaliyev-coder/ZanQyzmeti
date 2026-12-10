@@ -1,6 +1,7 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.view.WindowManager
 import android.content.res.Configuration
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -22,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         initializeFirebaseMessaging()
         ensureNotificationChannel()
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -2064,6 +2067,10 @@ private fun ChambersScreen(
     var announcementStatus by remember { mutableStateOf("") }
     var membershipDues by remember { mutableStateOf<JSONObject?>(null) }
     var leaveMembershipTarget by remember { mutableStateOf<JSONObject?>(null) }
+    val chamberChatListState = rememberLazyListState()
+    LaunchedEffect(chamberChatMessages.size) {
+        if (chamberChatMessages.isNotEmpty()) chamberChatListState.animateScrollToItem(chamberChatMessages.lastIndex)
+    }
     val context = LocalContext.current
     LaunchedEffect(role, user.optString("id")) {
         if (role == "CHAMBER") ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
@@ -2484,7 +2491,7 @@ private fun ChambersScreen(
             onDismissRequest = { chamberChatConsultant = null; chamberChatMessages = emptyList() },
             title = { Text("Чат с юристом") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(chamberChatConsultant!!.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Личная переписка палаты и юриста", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.weight(1f))
@@ -2494,7 +2501,7 @@ private fun ChambersScreen(
                             }, onError = { announcementStatus = it })
                         }) { Text("Обновить") }
                     }
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(state = chamberChatListState, modifier = Modifier.weight(1f).heightIn(min = 80.dp, max = 250.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(chamberChatMessages, key = { it.optString("id") }) { message ->
                             val own = message.optString("sender_id") == user.optString("id")
                             Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(9.dp)).padding(9.dp)) {
@@ -3346,18 +3353,20 @@ private fun ComplaintChatDialog(
     onDismiss: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    val messageListState = rememberLazyListState()
+    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) messageListState.animateScrollToItem(messages.lastIndex) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Обсуждение жалобы") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(complaint.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
                 Text("Общий чат клиента, юридического консультанта и палаты", color = Color.Gray, fontSize = 11.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Статус: "+statusLabel(complaint.optString("status")), modifier = Modifier.weight(1f), color = Blue, fontSize = 11.sp)
                     TextButton(onClick = onRefresh) { Text("Обновить") }
                 }
-                LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(state = messageListState, modifier = Modifier.weight(1f).heightIn(min = 80.dp, max = 250.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(messages, key = { it.optString("id") }) { message ->
                         val own = message.optString("sender_id") == user.optString("id")
                         val roleName = when (message.optString("sender_role")) {
@@ -3400,6 +3409,8 @@ private fun ChatDialog(
     onDismiss: () -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
+    val messageListState = rememberLazyListState()
+    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) messageListState.animateScrollToItem(messages.lastIndex) }
     val context = LocalContext.current
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) try {
@@ -3429,13 +3440,13 @@ private fun ChatDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Переписка клиента и юридического консультанта", modifier = Modifier.weight(1f), color = Color.Gray, fontSize = 11.sp)
                     TextButton(onClick = onRefresh) { Text("Обновить") }
                 }
-                LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(state = messageListState, modifier = Modifier.weight(1f).heightIn(min = 80.dp, max = 240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(messages, key = { it.optString("id") }) { message ->
                         val own = message.optString("sender_id") == user.optString("id")
                         Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
