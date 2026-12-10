@@ -1092,7 +1092,7 @@ private fun InfoScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Версия приложения", color = Navy, fontWeight = FontWeight.Bold)
-                        Text("0.3.0 · Android", color = Blue)
+                        Text("0.5.2 · Android", color = Blue)
                         Text("Сведения и правовые материалы в приложении носят информационный характер. Проверяйте актуальные нормы по официальным источникам.", color = Color.Gray, fontSize = 11.sp)
                     }
                 }
@@ -1387,7 +1387,7 @@ private fun AssistantScreen(
             ) { Text("Отправить") }
         }
         Text(
-            "Помощник предоставляет бесплатную справочную информацию, а не заключение адвоката. Проверяйте актуальность законодательства и не отправляйте документы с открытыми персональными данными.",
+            "Бесплатный помощник использует типовые сценарии и базу знаний, а не искусственный интеллект. Ответ справочный и не заменяет заключение адвоката. Проверяйте актуальность закона и не отправляйте открытые персональные данные.",
             color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
         )
     }
