@@ -41,12 +41,22 @@ class AppFirebaseMessagingService : FirebaseMessagingService() {
             manager.createNotificationChannel(channel)
         }
 
+        val destinationTab = when (message.data["entityType"]) {
+            "SERVICE_REQUEST", "SERVICE_PAYMENT" -> "Заявки"
+            "COMPLAINT" -> "Жалобы"
+            "CONSULTATION_BOOKING" -> "Консультации"
+            "CHAMBER_MEMBERSHIP" -> "Палаты"
+            else -> "Главная"
+        }
         val openApp = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("destination_tab", destinationTab)
+            putExtra("notification_id", message.data["notificationId"])
+            putExtra("entity_id", message.data["entityId"])
         }
         val pending = PendingIntent.getActivity(
             this,
-            1001,
+            (message.messageId ?: System.currentTimeMillis().toString()).hashCode(),
             openApp,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
