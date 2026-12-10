@@ -504,7 +504,13 @@ fun ZanQyzmetiApp() {
                                 val ownerTitle = if (user!!.optString("role") == "CLIENT") "Документы консультанта" else "Документы клиента"
                                 loadProfileDocuments(ownerId, ownerTitle)
                             },
-                            onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
+                            onChat = { request ->
+                                chatRequest = request
+                                ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = {
+                                    chatMessages = it.optJSONArray("messages").objects()
+                                    requests = requests.map { current -> if (current.optString("id") == request.optString("id")) JSONObject(current.toString()).put("unread_messages_count", 0) else current }
+                                }, onError = ::notifyError)
+                            },
                             onExtend = { extensionRequest = it },
                             onRespondExtension = { id, decision -> ApiClient.call("PATCH", "/api/agreement-extensions/$id/respond", JSONObject().put("decision", decision), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onTimeline = { request ->
@@ -693,7 +699,10 @@ fun ZanQyzmetiApp() {
             }
             chatRequest?.let { request ->
                 ChatDialog(request = request, user = user!!, messages = chatMessages,
-                    onRefresh = { ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
+                    onRefresh = { ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = {
+                        chatMessages = it.optJSONArray("messages").objects()
+                        requests = requests.map { current -> if (current.optString("id") == request.optString("id")) JSONObject(current.toString()).put("unread_messages_count", 0) else current }
+                    }, onError = ::notifyError) },
                     onSend = { message -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
                     onAttach = { name, mime, base64 -> ApiClient.call("POST", "/api/requests/${request.optString("id")}/messages/attachment", JSONObject().put("name",name).put("mimeType",mime).put("base64",base64), onSuccess = { response -> response.optJSONObject("message")?.let { chatMessages = chatMessages + it } }, onError = ::notifyError) },
                     onDeleteAttachment = { id -> ApiClient.call("DELETE", "/api/chat-attachments/$id", JSONObject(), onSuccess = { chatMessages = chatMessages.filterNot { it.optString("attachment_id") == id }; statusText = it.optString("message") }, onError = ::notifyError) },
@@ -1141,6 +1150,10 @@ private fun RequestCard(
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            val unreadMessages = item.optInt("unread_messages_count", 0)
+            if (unreadMessages > 0 && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
+                Text("● Новое сообщение · $unreadMessages непрочит.", color = Red, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            }
             Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(item.optString("category"), color = Blue, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
@@ -1170,7 +1183,7 @@ private fun RequestCard(
             }
             if (role == "CONSULTANT" && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 Text(if (item.optString("status") == "CLOSED") "Заказ завершён" else "Заказ принят — выполняется", color = Blue, fontWeight = FontWeight.Bold)
-                OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с клиентом") }
+                OutlinedButton(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text(if (unreadMessages > 0) "Открыть чат · $unreadMessages новых" else "Открыть чат с клиентом") }
                 OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы клиента") }
                 when (item.optString("agreement_status")) {
                     "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Согласовать договор") }
@@ -1195,7 +1208,7 @@ private fun RequestCard(
                     }
                 }
                 if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
-                    Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с консультантом") }
+                    Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text(if (unreadMessages > 0) "Открыть чат · $unreadMessages новых" else "Открыть чат с консультантом") }
                     OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы консультанта") }
                 }
                 if (item.optString("status") == "ASSIGNED") {
