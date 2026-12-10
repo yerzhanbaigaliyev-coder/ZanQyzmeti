@@ -246,6 +246,86 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
   res.json({ consultants: result.rows });
 }));
 
+
+app.get('/api/direct-chats', requireAuth, asyncRoute(async (req,res) => {
+  const result = await pool.query(
+    \`SELECT dc.id, other.id AS other_user_id, other.full_name AS other_name,
+            other.role AS other_role, ch.name AS chamber_name,
+            latest.body AS last_message, latest.created_at AS last_message_at,
+            COALESCE(unread.unread_count,0)::int AS unread_count
+     FROM direct_conversations dc
+     JOIN users other ON other.id = CASE WHEN dc.participant_one_id=$1 THEN dc.participant_two_id ELSE dc.participant_one_id END
+     LEFT JOIN consultant_profiles cp ON cp.user_id=other.id
+     LEFT JOIN chambers ch ON ch.id=cp.chamber_id
+     LEFT JOIN LATERAL (SELECT body,created_at FROM direct_messages WHERE conversation_id=dc.id ORDER BY created_at DESC LIMIT 1) latest ON TRUE
+     LEFT JOIN LATERAL (SELECT COUNT(*)::int AS unread_count FROM direct_messages WHERE conversation_id=dc.id AND recipient_id=$1 AND read_at IS NULL) unread ON TRUE
+     WHERE dc.participant_one_id=$1 OR dc.participant_two_id=$1
+     ORDER BY COALESCE(latest.created_at,dc.updated_at) DESC\`,
+    [req.user.id]
+  );
+  res.json({conversations:result.rows});
+}));
+
+app.post('/api/direct-chats', requireAuth, asyncRoute(async (req,res) => {
+  const consultantId = String(req.body?.consultantId || '').trim();
+  if (!consultantId || consultantId === req.user.id) return res.status(400).json({error:'INVALID_RECIPIENT'});
+  const target = await pool.query("SELECT id,full_name,role FROM users WHERE id=$1 AND status='ACTIVE' AND role IN ('CONSULTANT','ADVOCATE')",[consultantId]);
+  if (!target.rows[0]) return res.status(404).json({error:'PROFESSIONAL_NOT_FOUND'});
+  const created = await pool.query(
+    \`INSERT INTO direct_conversations(participant_one_id,participant_two_id)
+     VALUES(LEAST($1::uuid,$2::uuid),GREATEST($1::uuid,$2::uuid))
+     ON CONFLICT(participant_one_id,participant_two_id) DO UPDATE SET updated_at=NOW()
+     RETURNING id\`,
+    [req.user.id,consultantId]
+  );
+  const chamber = await pool.query(
+    \`SELECT ch.name AS chamber_name FROM consultant_profiles cp
+     LEFT JOIN chambers ch ON ch.id=cp.chamber_id WHERE cp.user_id=$1\`,
+    [consultantId]
+  );
+  res.status(201).json({conversation:{id:created.rows[0].id,other_user_id:target.rows[0].id,
+    other_name:target.rows[0].full_name,other_role:target.rows[0].role,chamber_name:chamber.rows[0]?.chamber_name || null}});
+}));
+
+app.get('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const membership = await pool.query(
+    \`SELECT id FROM direct_conversations WHERE id=$1 AND (participant_one_id=$2 OR participant_two_id=$2)\`,
+    [req.params.id,req.user.id]
+  );
+  if (!membership.rows[0]) return res.status(404).json({error:'DIRECT_CHAT_NOT_FOUND'});
+  await pool.query(\`UPDATE direct_messages SET read_at=NOW() WHERE conversation_id=$1 AND recipient_id=$2 AND read_at IS NULL\`,[req.params.id,req.user.id]);
+  const result = await pool.query(
+    \`SELECT m.id,m.conversation_id,m.sender_id,m.recipient_id,m.body,m.created_at,m.read_at,u.full_name AS sender_name
+     FROM direct_messages m JOIN users u ON u.id=m.sender_id
+     WHERE m.conversation_id=$1 ORDER BY m.created_at ASC LIMIT 500\`,
+    [req.params.id]
+  );
+  res.json({messages:result.rows});
+}));
+
+app.post('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,res) => {
+  const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+  if (!body || body.length > 5000) return res.status(400).json({error:'INVALID_MESSAGE'});
+  const conversation = await pool.query(
+    \`SELECT id,participant_one_id,participant_two_id FROM direct_conversations
+     WHERE id=$1 AND (participant_one_id=$2 OR participant_two_id=$2)\`,
+    [req.params.id,req.user.id]
+  );
+  const item = conversation.rows[0];
+  if (!item) return res.status(404).json({error:'DIRECT_CHAT_NOT_FOUND'});
+  const recipientId = item.participant_one_id === req.user.id ? item.participant_two_id : item.participant_one_id;
+  const saved = await pool.query(
+    \`INSERT INTO direct_messages(conversation_id,sender_id,recipient_id,body)
+     VALUES($1,$2,$3,$4) RETURNING id,conversation_id,sender_id,recipient_id,body,created_at,read_at\`,
+    [item.id,req.user.id,recipientId,body]
+  );
+  await pool.query('UPDATE direct_conversations SET updated_at=NOW() WHERE id=$1',[item.id]);
+  await pool.query(\`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+    VALUES($1,'DIRECT_CHAT_MESSAGE','Новое личное сообщение',$2,'DIRECT_CHAT',$3)\`,[recipientId,body.slice(0,180),item.id]);
+  await audit(req.user.id,'DIRECT_CHAT_MESSAGE_SENT','DIRECT_CHAT',item.id);
+  res.status(201).json({message:saved.rows[0]});
+}));
+
 app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const data = profileSchema.parse(req.body);
   const result = await pool.query(
