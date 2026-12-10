@@ -55,6 +55,22 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   const consultantId = consultantRegistration.body.user.id;
   const consultantToken = consultantRegistration.body.token;
 
+  // Client-uploaded profile records must never be exposed through public profile links.
+  const privateDocument = await pool.query(
+    `INSERT INTO profile_documents(owner_type,owner_id,uploaded_by,document_name,mime_type,storage_path,size_bytes,visibility)
+     VALUES('CLIENT',$1,$1,'CI private document','application/pdf',$2,100,'PRIVATE')
+     RETURNING id`,
+    [clientId, 'client/' + clientId + '/ci-private.pdf']
+  );
+  const privateDocumentId = privateDocument.rows[0].id;
+  const publicClientDocuments = await api('/api/profiles/' + clientId + '/documents');
+  assert.equal(publicClientDocuments.status, 200);
+  assert.ok(!publicClientDocuments.body.documents.some((doc) => doc.id === privateDocumentId));
+  const otherUserDocumentAccess = await api('/api/profile-documents/' + privateDocumentId + '/url', 'GET', undefined, consultantToken);
+  assert.equal(otherUserDocumentAccess.status, 404);
+  const ownerDocumentAccess = await api('/api/profile-documents/' + privateDocumentId + '/url', 'GET', undefined, clientToken);
+  assert.equal(ownerDocumentAccess.status, 503, 'the owner is authorized; CI has no external storage credentials');
+
   // Regression: profileSchema must retain public profile fields instead of stripping them.
   const publicProfileUpdate = await api('/api/consultants/me', 'PUT', {
     officeAddress: 'г. Астана, пр. Мәңгілік Ел, 10',
