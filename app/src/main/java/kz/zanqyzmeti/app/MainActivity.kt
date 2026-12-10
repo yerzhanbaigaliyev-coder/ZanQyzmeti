@@ -1001,7 +1001,7 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
         if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
             add(Triple("Юридические консультации", "Запись на встречу и управление расписанием", Icons.Default.Gavel))
         }
-        add(Triple("Помощник AI", "Полноценный диалог с поиском по официальным источникам", Icons.Default.Person))
+        add(Triple("Бесплатный помощник", "Бесплатная справочная помощь по правовым вопросам", Icons.Default.Person))
         add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.Home))
         add(Triple("О приложении", "Возможности платформы «Заң Қызметі»", Icons.Default.Assignment))
         add(Triple("Поддержка", "Помощь по работе с платформой", Icons.Default.Refresh))
@@ -1026,7 +1026,7 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
                             "Жалобы на юристов" -> "Жалобы"
                             "Палаты юридических консультантов" -> "Палаты"
                             "Юридические консультации" -> "Консультации"
-                            "Помощник AI" -> "Помощник"
+                            "Бесплатный помощник" -> "Помощник"
                             else -> title
                         }) }.padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1267,13 +1267,13 @@ private fun AssistantScreen(
     ) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("ИИ-КОНСУЛЬТАЦИЯ", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text("Юридический помощник", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                Text("Задавайте уточняющие вопросы, прикрепляйте факты в текстовом виде и продолжайте один диалог.", color = Color.White.copy(alpha = .86f), fontSize = 11.sp)
+                Text("БЕСПЛАТНАЯ ПОМОЩЬ", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("Бесплатный помощник", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Опишите свою ситуацию и задайте вопрос. Справочная помощь доступна без оплаты для пользователя.", color = Color.White.copy(alpha = .86f), fontSize = 11.sp)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("История консультаций", color = Navy, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("История вопросов", color = Navy, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             TextButton(onClick = onNewConversation) { Text("＋ Новый диалог", color = Red) }
         }
         if (conversations.isNotEmpty()) {
@@ -1326,7 +1326,7 @@ private fun AssistantScreen(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text(if (assistant) "ИИ-помощник" else "Вы", color = if (assistant) Blue else Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                    Text(if (assistant) "Помощник" else "Вы", color = if (assistant) Blue else Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                     Text(message.optString("content"), color = Color.DarkGray, fontSize = 13.sp, lineHeight = 18.sp)
                     if (assistant) {
                         val sources = message.optJSONArray("citations").objects()
@@ -1351,7 +1351,7 @@ private fun AssistantScreen(
                             }
                         }
                         if (message.optString("model").isNotBlank()) {
-                            Text("ИИ · " + message.optString("model"), color = Color.Gray, fontSize = 9.sp)
+                            Text("Автоматизированный справочный ответ", color = Color.Gray, fontSize = 9.sp)
                         }
                     }
                 }
@@ -1360,7 +1360,7 @@ private fun AssistantScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("ИИ готовит ответ…", color = Blue, fontSize = 11.sp)
+                    Text("Готовим ответ…", color = Blue, fontSize = 11.sp)
                 }
             }
         }
@@ -1387,7 +1387,7 @@ private fun AssistantScreen(
             ) { Text("Отправить") }
         }
         Text(
-            "Ответ ИИ — информационная помощь, а не заключение адвоката. Проверяйте актуальность законодательства и не загружайте документы с открытыми персональными данными.",
+            "Помощник предоставляет бесплатную справочную информацию, а не заключение адвоката. Проверяйте актуальность законодательства и не отправляйте документы с открытыми персональными данными.",
             color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
         )
     }
@@ -1668,8 +1668,8 @@ private fun HomeScreen(
                             Box(Modifier.size(38.dp).background(Color(0xFFFFE9EC), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                                 Icon(Icons.Default.Gavel, contentDescription = null, tint = Red)
                             }
-                            Text("Правовой помощник", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Определить тему вопроса", color = Color.Gray, fontSize = 10.sp)
+                            Text("Бесплатный помощник", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Задать вопрос бесплатно", color = Color.Gray, fontSize = 10.sp)
                         }
                     }
                 }
