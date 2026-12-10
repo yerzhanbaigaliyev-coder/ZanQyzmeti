@@ -792,7 +792,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                                     onSuccess = { statusText = it.optString("message"); reload() },
                                     onError = ::notifyError)
                             },
-                            onLeaveMembership = {
+                            onLeaveMembership = { _ ->
                                 ApiClient.call("POST", "/api/consultants/me/chamber-membership/leave", JSONObject(),
                                     onSuccess = { response ->
                                         statusText = response.optString("message")
