@@ -659,7 +659,26 @@ fun ZanQyzmetiApp() {
                         "Заявки" -> RequestsScreen(
                             user = user!!,
                             requests = requests,
-                            onRefresh = ::reload,
+                            onRefresh = {
+                                val pendingPayments = requests.filter { it.optString("payment_status") == "PENDING" && it.optString("agreement_id").isNotBlank() }
+                                if (pendingPayments.isEmpty()) reload() else {
+                                    var completedChecks = 0
+                                    pendingPayments.forEach { paymentRequest ->
+                                        ApiClient.call(
+                                            "GET", "/api/payments/requests/${paymentRequest.optString("id")}",
+                                            onSuccess = {
+                                                completedChecks += 1
+                                                if (completedChecks == pendingPayments.size) reload()
+                                            },
+                                            onError = { error ->
+                                                statusText = error
+                                                completedChecks += 1
+                                                if (completedChecks == pendingPayments.size) reload()
+                                            }
+                                        )
+                                    }
+                                }
+                            },
                             onCreate = { createRequest = true },
                             onPropose = { proposalRequest = it },
                             onOffers = ::loadProposals,
@@ -1210,6 +1229,7 @@ private fun AssistantScreen(
     onDeleteConversation: (String) -> Unit,
     onAsk: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxSize().background(Pale).padding(14.dp),
@@ -1278,8 +1298,31 @@ private fun AssistantScreen(
                 ) {
                     Text(if (assistant) "ИИ-помощник" else "Вы", color = if (assistant) Blue else Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                     Text(message.optString("content"), color = Color.DarkGray, fontSize = 13.sp, lineHeight = 18.sp)
-                    if (assistant && message.optString("model").isNotBlank()) {
-                        Text("ИИ · " + message.optString("model"), color = Color.Gray, fontSize = 9.sp)
+                    if (assistant) {
+                        val sources = message.optJSONArray("citations").objects()
+                        if (sources.isNotEmpty()) {
+                            Text("Источники для проверки", color = Navy, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            sources.forEachIndexed { index, source ->
+                                TextButton(
+                                    onClick = {
+                                        val sourceUrl = source.optString("url")
+                                        if (sourceUrl.startsWith("https://")) {
+                                            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sourceUrl))) }
+                                            catch (_: Exception) { }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        "${index + 1}. " + source.optString("title", "Официальный источник"),
+                                        fontSize = 10.sp, maxLines = 2, color = Blue
+                                    )
+                                }
+                            }
+                        }
+                        if (message.optString("model").isNotBlank()) {
+                            Text("ИИ · " + message.optString("model"), color = Color.Gray, fontSize = 9.sp)
+                        }
                     }
                 }
             }
@@ -1909,17 +1952,21 @@ private fun RequestCard(
                     }
                 }
                 if (item.optString("agreement_status") in listOf("ACTIVE", "COMPLETION_PENDING", "COMPLETED")) {
-                    if (item.optString("payment_status") == "SUCCEEDED") {
-                        Text("✓ Оплата подтверждена платёжным провайдером", color = Color(0xFF16804A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    } else {
-                        val timing = item.optString("agreement_payment_timing")
-                        val canPay = timing == "BEFORE" || (timing == "AFTER" && item.optString("completion_status") in listOf("PENDING", "CONFIRMED"))
-                        if (canPay && (item.optDouble("agreement_amount", 0.0) > 0.0)) {
-                            Button(onClick = onPay, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) {
-                                Text("Оплатить ${item.money("agreement_amount")} через Freedom Pay")
+                    when (item.optString("payment_status")) {
+                        "SUCCEEDED" -> Text("✓ Оплата списана и подтверждена Freedom Pay", color = Color(0xFF16804A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        "PARTIALLY_REFUNDED" -> Text("Подтверждён частичный возврат. Проверьте сумму в истории платежей.", color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        "REFUNDED" -> Text("Провайдер подтвердил возврат платежа.", color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        "PENDING" -> Text("Платёж ожидает подтверждения провайдера. Откройте «Обновить», чтобы проверить статус.", color = Blue, fontSize = 11.sp)
+                        else -> {
+                            val timing = item.optString("agreement_payment_timing")
+                            val canPay = timing == "BEFORE" || (timing == "AFTER" && item.optString("completion_status") in listOf("PENDING", "CONFIRMED"))
+                            if (canPay && item.optDouble("agreement_amount", 0.0) > 0.0) {
+                                Button(onClick = onPay, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) {
+                                    Text("Оплатить ${item.money("agreement_amount")} через Freedom Pay")
+                                }
+                            } else if (timing == "MILESTONE") {
+                                Text("Для поэтапной оплаты требуется отдельное согласование каждого платёжного этапа.", color = Color.Gray, fontSize = 11.sp)
                             }
-                        } else if (timing == "MILESTONE") {
-                            Text("Поэтапная онлайн-оплата появится после согласования этапов договора.", color = Color.Gray, fontSize = 11.sp)
                         }
                     }
                 }
