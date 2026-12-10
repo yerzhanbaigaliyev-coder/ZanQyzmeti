@@ -13,7 +13,7 @@ export const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '12h',
   corsOrigins: (process.env.CORS_ORIGIN || '*').split(',').map((value) => value.trim()).filter(Boolean),
   openAiApiKey: process.env.OPENAI_API_KEY || '',
-  openAiModel: process.env.OPENAI_MODEL || 'gpt-6.2-sol',
+  openAiModel: process.env.OPENAI_MODEL || 'gpt-6.2-astra',
   publicBaseUrl: (process.env.PUBLIC_BASE_URL || 'https://zanqyzmeti-api.onrender.com').replace(/\/$/, ''),
   freedomPayMerchantId: process.env.FREEDOMPAY_MERCHANT_ID || '',
   freedomPaySecretKey: process.env.FREEDOMPAY_SECRET_KEY || '',
