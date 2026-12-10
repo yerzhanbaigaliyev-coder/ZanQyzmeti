@@ -58,12 +58,6 @@
     </section>
 
     <section class="panel">
-      <h2>Проверка юридических консультантов</h2>
-      <p class="hint">Сначала привяжите специалиста к подтверждённой палате, затем подтвердите его профиль.</p>
-      <div id="consultants"></div>
-    </section>
-
-    <section class="panel">
       <h2>Создать учётную запись палаты</h2>
       <form id="chamberUserForm" class="grid">
         <input id="cuName" placeholder="ФИО ответственного сотрудника" required>
@@ -150,40 +144,6 @@
     });
     if (!list.length) root.append(node('p','Пока нет добавленных палат.','muted'));
   }
-  function renderConsultants(list) {
-    const root = $('consultants'); root.replaceChildren();
-    const activeChambers = chambers.filter(c => c.registry_verified && c.status === 'ACTIVE');
-    list.forEach(person => {
-      const card = node('div','', 'item');
-      card.append(node('strong', person.full_name + ' · ' + person.verification_status));
-      card.append(node('div', 'Телефон: ' + person.phone + ' · Стаж: ' + person.experience_years + ' лет', 'muted'));
-      card.append(node('div', 'Регистрационный номер: ' + (person.registration_number || 'не указан') + ' · Регион: ' + (person.region || 'не указан'), 'muted'));
-      const select = document.createElement('select');
-      select.append(node('option','Выберите палату'));
-      activeChambers.forEach(ch => {
-        const opt = node('option',ch.name); opt.value = ch.id;
-        if (ch.id === person.chamber_id) opt.selected = true;
-        select.append(opt);
-      });
-      card.append(select);
-      addButton(card,'Привязать к палате',async () => {
-        if (!select.value) { status('Сначала выберите палату.'); return; }
-        try { await api('/admin/consultants/' + person.id + '/chamber','PUT',{chamberId:select.value}); status('Палата назначена. Профиль ожидает повторного подтверждения.'); await refresh(); }
-        catch(e){ status(e.message); }
-      });
-      addButton(card,'Подтвердить консультанта',async () => {
-        try { await api('/admin/consultants/' + person.id + '/verify','POST',{status:'VERIFIED'}); status('Статус консультанта подтверждён.'); await refresh(); }
-        catch(e){ status(e.message); }
-      });
-      addButton(card,'Отклонить',async () => {
-        const note = window.prompt('Укажите причину отказа:') || '';
-        try { await api('/admin/consultants/' + person.id + '/verify','POST',{status:'REJECTED',note}); status('Решение сохранено.'); await refresh(); }
-        catch(e){ status(e.message); }
-      },'danger');
-      root.append(card);
-    });
-    if (!list.length) root.append(node('p','Профилей консультантов пока нет.','muted'));
-  }
   function renderComplaints(list) {
     const root = $('complaints'); root.replaceChildren();
     list.forEach(item => {
@@ -202,14 +162,12 @@
   async function refresh() {
     status('Загрузка данных...');
     try {
-      const [allChambers, consultants, complaints, audit] = await Promise.all([
+      const [allChambers, complaints, audit] = await Promise.all([
         api('/admin/chambers/all'),
-        api('/admin/consultants'),
         api('/admin/complaints'),
         api('/admin/audit')
       ]);
       renderChambers(allChambers.chambers || []);
-      renderConsultants(consultants.consultants || []);
       renderComplaints(complaints.complaints || []);
       renderAudit(audit.events || []);
       status('Данные обновлены.');
