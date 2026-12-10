@@ -63,6 +63,7 @@ export async function generateLegalConsultation(history) {
       model: config.openAiModel,
       instructions: SYSTEM_INSTRUCTIONS,
       input,
+      reasoning: { effort: 'high' },
       tools: [{
         type: 'web_search',
         filters: { allowed_domains: OFFICIAL_KZ_DOMAINS },
