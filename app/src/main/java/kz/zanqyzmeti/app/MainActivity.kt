@@ -123,6 +123,13 @@ private fun JSONArray?.objects(): List<JSONObject> {
     return (0 until length()).mapNotNull { index -> optJSONObject(index) }
 }
 
+private fun verificationStatusLabel(value: String): String = when (value.uppercase(Locale.ROOT)) {
+    "PENDING" -> "На проверке"
+    "VERIFIED" -> "Подтверждён"
+    "REJECTED" -> "Отклонён"
+    else -> value.ifBlank { "Не проверен" }
+}
+
 private fun statusLabel(value: String): String = when (value.uppercase(Locale.ROOT)) {
     "NEW" -> "Новая"
     "UNDER_REVIEW" -> "На рассмотрении"
@@ -1882,7 +1889,9 @@ private fun ProfileScreen(
                     Text(user.optString("phone"), color = Color.Gray)
                     Text("Роль: ${roleLabel(role)}", color = Blue)
                     if (role == "CONSULTANT") {
-                        Text("Проверка: ${statusLabel(user.optString("verification_status", "PENDING"))}", color = Red, fontSize = 12.sp)
+                        Text("Статус проверки: ${verificationStatusLabel(user.optString("verification_status", "PENDING"))}", color = if (user.optString("verification_status") == "VERIFIED") Blue else Red, fontSize = 12.sp)
+                        val verificationNote = user.optString("verification_note")
+                        if (verificationNote.isNotBlank() && verificationNote != "null") Text("Комментарий: $verificationNote", color = Color.Gray, fontSize = 11.sp)
                         Text("Членство в палате: ${statusLabel(user.optString("membership_status", "NONE"))}", color = Blue, fontSize = 12.sp)
                     }
                 }
