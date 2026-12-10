@@ -309,11 +309,22 @@ fun ZanQyzmetiApp() {
     var availableSlots by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedConsultantForSlots by remember { mutableStateOf("") }
     var assistantResult by remember { mutableStateOf<JSONObject?>(null) }
+    var aiConversations by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var assistantConversationId by remember { mutableStateOf("") }
+    var assistantMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
     var timelineRequest by remember { mutableStateOf<JSONObject?>(null) }
     var timelineEvents by remember { mutableStateOf(emptyList<JSONObject>()) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
+
+    LaunchedEffect(user?.optString("id")) {
+        if (user != null && FirebaseApp.getApps(context).isNotEmpty()) {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { deviceToken ->
+                ApiClient.registerPushToken(deviceToken)
+            }
+        }
+    }
 
     fun notifyError(message: String) {
         busy = false
@@ -335,13 +346,18 @@ fun ZanQyzmetiApp() {
         when {
             tab == "База знаний" ->
                 ApiClient.call("GET", "/api/knowledge/articles", onSuccess = { knowledgeArticles = it.optJSONArray("articles").objects(); busy = false }, onError = ::notifyError)
-            tab == "Консультации" && current.optString("role") in listOf("CLIENT","CONSULTANT") ->
+            tab == "Помощник" ->
+                ApiClient.call("GET", "/api/assistant/conversations", onSuccess = {
+                    aiConversations = it.optJSONArray("conversations").objects()
+                    busy = false
+                }, onError = ::notifyError)
+            tab == "Консультации" && current.optString("role") in listOf("CLIENT","CONSULTANT","ADVOCATE") ->
                 ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
                     ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError)
                 }, onError = ::notifyError)
             tab == "Консультанты" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
-            tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
+            tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT", "ADVOCATE") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
                     requests = it.optJSONArray("requests").objects()
                     statusText = it.optString("notice", "")
@@ -360,7 +376,7 @@ fun ZanQyzmetiApp() {
                         }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
-            tab == "Палаты" && current.optString("role") == "CONSULTANT" ->
+            tab == "Палаты" && current.optString("role") in listOf("CONSULTANT", "ADVOCATE") ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects()
                     ApiClient.call("GET", "/api/consultants/me/chamber-membership", onSuccess = { memberResponse ->
@@ -429,7 +445,7 @@ fun ZanQyzmetiApp() {
             AuthScreen(
                 busy = busy,
                 status = statusText,
-                onAuth = { isRegister, fullName, phone, password, role, chamberName, chamberRegion, chamberEmail ->
+                onAuth = { isRegister, fullName, phone, password, role, chamberName, chamberRegion, chamberEmail, advocateLicenseNumber, advocateLicenseIssuedAt ->
                     busy = true
                     statusText = ""
                     val body = JSONObject().put("phone", phone).put("password", password)
@@ -438,6 +454,10 @@ fun ZanQyzmetiApp() {
                         if (role == "CHAMBER") {
                             body.put("chamberName", chamberName).put("chamberRegion", chamberRegion).put("chamberPhone", phone)
                             if (chamberEmail.isNotBlank()) body.put("chamberEmail", chamberEmail)
+                        }
+                        if (role == "ADVOCATE") {
+                            body.put("advocateLicenseNumber", advocateLicenseNumber)
+                            if (advocateLicenseIssuedAt.isNotBlank()) body.put("advocateLicenseIssuedAt", advocateLicenseIssuedAt)
                         }
                     }
                     ApiClient.call(
@@ -540,12 +560,41 @@ fun ZanQyzmetiApp() {
                             onCloseArticle = { selectedArticle = null }
                         )
                         "Помощник" -> AssistantScreen(
-                            result = assistantResult,
+                            conversations = aiConversations,
+                            conversationId = assistantConversationId,
+                            messages = assistantMessages,
                             busy = busy,
+                            onOpenConversation = { id ->
+                                busy = true
+                                ApiClient.call("GET", "/api/assistant/conversations/$id", onSuccess = {
+                                    assistantConversationId = id
+                                    assistantMessages = it.optJSONArray("messages").objects()
+                                    busy = false
+                                }, onError = ::notifyError)
+                            },
+                            onNewConversation = {
+                                assistantConversationId = ""
+                                assistantMessages = emptyList()
+                                statusText = ""
+                            },
                             onAsk = { question ->
                                 busy = true
-                                ApiClient.call("POST","/api/assistant/triage",JSONObject().put("question",question),
-                                    onSuccess={assistantResult=it;busy=false},onError=::notifyError)
+                                val body = JSONObject()
+                                    .put("message", question)
+                                    .put("conversationId", if (assistantConversationId.isBlank()) JSONObject.NULL else assistantConversationId)
+                                ApiClient.call("POST", "/api/assistant/chat", body,
+                                    onSuccess = { response ->
+                                        assistantConversationId = response.optString("conversationId")
+                                        response.optJSONObject("userMessage")?.let { assistantMessages = assistantMessages + it }
+                                        response.optJSONObject("assistantMessage")?.let { assistantMessages = assistantMessages + it }
+                                        statusText = response.optString("disclaimer")
+                                        ApiClient.call("GET", "/api/assistant/conversations", onSuccess = {
+                                            aiConversations = it.optJSONArray("conversations").objects()
+                                            busy = false
+                                        }, onError = ::notifyError)
+                                    },
+                                    onError = ::notifyError
+                                )
                             }
                         )
                         "Консультации" -> ConsultationsScreen(
@@ -606,6 +655,17 @@ fun ZanQyzmetiApp() {
                             onReview = { ratingAgreement = it },
                             onCreateAgreement = { agreementRequest = it },
                             onAcceptAgreement = { request -> ApiClient.call("PATCH", "/api/agreements/${request.optString("agreement_id")}/accept", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onPay = { request ->
+                                ApiClient.call("POST", "/api/payments/requests/${request.optString("id")}/checkout", JSONObject(),
+                                    onSuccess = { response ->
+                                        val checkoutUrl = response.optString("checkoutUrl")
+                                        if (checkoutUrl.startsWith("https://customer.freedompay.kz/")) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(checkoutUrl)))
+                                        } else statusText = "Провайдер не вернул безопасную страницу оплаты."
+                                    },
+                                    onError = ::notifyError
+                                )
+                            },
                             onViewDocuments = { request ->
                                 val ownerId = if (user!!.optString("role") == "CLIENT") request.optString("assigned_consultant_id") else request.optString("client_id")
                                 val ownerTitle = if (user!!.optString("role") == "CLIENT") "Документы консультанта" else "Документы клиента"
