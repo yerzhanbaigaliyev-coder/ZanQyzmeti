@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
@@ -61,6 +62,7 @@ import java.util.TimeZone
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
@@ -335,6 +337,10 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
     var chatRequest by remember { mutableStateOf<JSONObject?>(null) }
     var chatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var directChats by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var directChat by remember { mutableStateOf<JSONObject?>(null) }
+    var directChatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var unreadMessageCount by remember { mutableIntStateOf(0) }
     var extensionRequest by remember { mutableStateOf<JSONObject?>(null) }
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
@@ -367,6 +373,20 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
         }
     }
 
+    LaunchedEffect(user?.optString("id")) {
+        if (user == null) {
+            unreadMessageCount = 0
+        } else {
+            while (true) {
+                ApiClient.call("GET", "/api/messages/unread-count",
+                    onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                    onError = {}
+                )
+                delay(15000)
+            }
+        }
+    }
+
     fun notifyError(message: String) {
         busy = false
         statusText = message
@@ -395,6 +415,11 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
             tab == "Консультации" && current.optString("role") in listOf("CLIENT","CONSULTANT","ADVOCATE") ->
                 ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
                     ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError)
+                }, onError = ::notifyError)
+            tab == "Сообщения" ->
+                ApiClient.call("GET", "/api/direct-chats", onSuccess = {
+                    directChats = it.optJSONArray("conversations").objects()
+                    busy = false
                 }, onError = ::notifyError)
             tab == "Консультанты" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
@@ -454,6 +479,35 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                 }, onError = ::notifyError)
             else -> busy = false
         }
+    }
+
+    fun startDirectChat(consultant: JSONObject) {
+        val consultantId = consultant.optString("id")
+        if (consultantId.isBlank() || consultantId == user?.optString("id")) return
+        busy = true
+        ApiClient.call("POST", "/api/direct-chats", JSONObject().put("consultantId", consultantId),
+            onSuccess = { response ->
+                val opened = response.optJSONObject("conversation") ?: JSONObject()
+                opened.put("other_name", consultant.optString("full_name"))
+                opened.put("other_role", consultant.optString("professional_role"))
+                opened.put("chamber_name", consultant.optString("chamber_name"))
+                directChat = opened
+                directChatMessages = emptyList()
+                tab = "Сообщения"
+                ApiClient.call("GET", "/api/direct-chats/" + opened.optString("id") + "/messages",
+                    onSuccess = {
+                        directChatMessages = it.optJSONArray("messages").objects()
+                        busy = false
+                        ApiClient.call("GET", "/api/messages/unread-count",
+                            onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                            onError = {}
+                        )
+                    },
+                    onError = ::notifyError
+                )
+            },
+            onError = ::notifyError
+        )
     }
 
     fun loadProposals(request: JSONObject) {
@@ -542,6 +596,20 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                                 Text("Заң Қызметі", color = Navy, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                                 Text("Платформа юридической помощи", color = Color(0xFF718096), fontSize = 10.sp)
                             }
+                            IconButton(onClick = { tab = "Сообщения"; statusText = "" }) {
+                                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Сообщения", tint = Blue, modifier = Modifier.size(23.dp))
+                                    if (unreadMessageCount > 0) {
+                                        Box(
+                                            Modifier.align(Alignment.TopEnd).size(17.dp)
+                                                .background(Red, RoundedCornerShape(50)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(unreadMessageCount.coerceAtMost(99).toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                             Surface(color = SoftBlue, shape = RoundedCornerShape(50)) {
                                 Text(roleLabel(user!!.optString("role")), color = Navy, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp))
@@ -557,7 +625,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                     NavigationBar(containerColor = Color.White, tonalElevation = 10.dp) {
                         navItems.forEach { item ->
                             NavigationBarItem(
-                                selected = tab == item || (tab in listOf("Жалобы", "Палаты", "Консультации", "Помощник", "База знаний", "О приложении", "Поддержка") && item == "Ещё"),
+                                selected = tab == item || (tab in listOf("Жалобы", "Палаты", "Консультации", "Помощник", "База знаний", "Сообщения", "О приложении", "Поддержка") && item == "Ещё"),
                                 onClick = { tab = item; statusText = "" },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = Blue,
@@ -675,7 +743,30 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             },
                             busy = busy
                         )
-                        "Консультанты" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
+                        "Консультанты" -> ConsultantDirectoryScreen(
+                            consultants = publicConsultants,
+                            currentUserId = user!!.optString("id"),
+                            onRefresh = ::reload,
+                            onMessage = ::startDirectChat
+                        )
+                        "Сообщения" -> MessagesScreen(
+                            conversations = directChats,
+                            onRefresh = ::reload,
+                            onOpen = { conversation ->
+                                directChat = conversation
+                                directChatMessages = emptyList()
+                                ApiClient.call("GET", "/api/direct-chats/" + conversation.optString("id") + "/messages",
+                                    onSuccess = {
+                                        directChatMessages = it.optJSONArray("messages").objects()
+                                        ApiClient.call("GET", "/api/messages/unread-count",
+                                            onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                                            onError = {}
+                                        )
+                                    },
+                                    onError = ::notifyError
+                                )
+                            }
+                        )
                         "О приложении", "Поддержка" -> InfoScreen(
                             title = tab,
                             role = user!!.optString("role"),
@@ -975,6 +1066,33 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                     onRefresh = { ApiClient.call("GET", "/api/complaints/${item.optString("id")}/messages", onSuccess = { complaintMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
                     onSend = { message -> ApiClient.call("POST", "/api/complaints/${item.optString("id")}/messages", JSONObject().put("body", message), onSuccess = { response -> response.optJSONObject("message")?.let { complaintMessages = complaintMessages + it } }, onError = ::notifyError) },
                     onDismiss = { complaintChat = null }
+                )
+            }
+            directChat?.let { conversation ->
+                DirectChatDialog(
+                    conversation = conversation,
+                    user = user!!,
+                    messages = directChatMessages,
+                    onRefresh = {
+                        ApiClient.call("GET", "/api/direct-chats/" + conversation.optString("id") + "/messages",
+                            onSuccess = { directChatMessages = it.optJSONArray("messages").objects() },
+                            onError = ::notifyError
+                        )
+                    },
+                    onSend = { message ->
+                        ApiClient.call("POST", "/api/direct-chats/" + conversation.optString("id") + "/messages",
+                            JSONObject().put("body", message),
+                            onSuccess = { response ->
+                                response.optJSONObject("message")?.let { directChatMessages = directChatMessages + it }
+                                ApiClient.call("GET", "/api/messages/unread-count",
+                                    onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                                    onError = {}
+                                )
+                            },
+                            onError = ::notifyError
+                        )
+                    },
+                    onDismiss = { directChat = null }
                 )
             }
             chatRequest?.let { request ->
@@ -1802,7 +1920,9 @@ private fun RequestsScreen(
     val role = user.optString("role")
     var showHistory by remember { mutableStateOf(false) }
     val isCompleted: (JSONObject) -> Boolean = { item ->
-        item.optString("completion_status") == "CONFIRMED" || item.optString("agreement_status") == "COMPLETED"
+        item.optString("completion_status") == "CONFIRMED" ||
+            item.optString("agreement_status") == "COMPLETED" ||
+            item.optString("status").uppercase(Locale.ROOT) in setOf("CLOSED", "CANCELLED", "COMPLETED", "RESOLVED")
     }
     val historyRequests = requests.filter(isCompleted)
     val activeRequests = requests.filterNot(isCompleted)
@@ -1932,6 +2052,20 @@ private fun RequestCard(
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             val unreadMessages = item.optInt("unread_messages_count", 0)
+            val requestClosed = item.optString("status").uppercase(Locale.ROOT) in listOf("CLOSED", "CANCELLED", "COMPLETED", "RESOLVED") ||
+                item.optString("completion_status") == "CONFIRMED" || item.optString("agreement_status") == "COMPLETED"
+            Surface(
+                color = if (requestClosed) Color(0xFFFFE3E3) else Color(0xFFDDF5E5),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    if (requestClosed) "Закрытая заявка" else "Активная заявка",
+                    color = if (requestClosed) Color(0xFFB42318) else Color(0xFF147D45),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
             if (unreadMessages > 0 && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 Text("● Новое сообщение · $unreadMessages непрочит.", color = Red, fontWeight = FontWeight.Bold, fontSize = 11.sp)
             }
@@ -2938,7 +3072,12 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
 
 
 @Composable
-private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: () -> Unit) {
+private fun ConsultantDirectoryScreen(
+    consultants: List<JSONObject>,
+    currentUserId: String,
+    onRefresh: () -> Unit,
+    onMessage: (JSONObject) -> Unit
+) {
     Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2952,13 +3091,15 @@ private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: 
         }
         if (consultants.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока нет доступных специалистов.", color = Color.Gray) }
         else LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            items(consultants, key = { it.optString("id") }) { ConsultantDirectoryCard(it) }
+            items(consultants, key = { it.optString("id") }) { consultant ->
+                ConsultantDirectoryCard(consultant, currentUserId, onMessage)
+            }
         }
     }
 }
 
 @Composable
-private fun ConsultantDirectoryCard(consultant: JSONObject) {
+private fun ConsultantDirectoryCard(consultant: JSONObject, currentUserId: String, onMessage: (JSONObject) -> Unit) {
     var avatar by remember(consultant.optString("id")) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var expanded by remember(consultant.optString("id")) { mutableStateOf(false) }
     var docs by remember(consultant.optString("id")) { mutableStateOf(emptyList<JSONObject>()) }
@@ -2984,6 +3125,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
         else -> "Принимает обращения"
     }
     val verificationStatus = consultant.optString("verification_status", "PENDING")
+    val chamberName = consultant.optString("chamber_name").takeUnless { it.isBlank() || it == "null" }
     val verificationLabel = when (verificationStatus) {
         "VERIFIED" -> "Профиль подтверждён палатой"
         "REJECTED" -> "Проверка не пройдена"
@@ -3004,6 +3146,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                     }
                     Text(status, color = if (consultant.optString("public_status") == "UNAVAILABLE") Red else Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Text(verificationLabel, color = if (verificationStatus == "VERIFIED") Color(0xFF16804A) else Red, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Палата: " + (chamberName ?: "не состоит / не указана"), color = Color(0xFF52637B), fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     val region = consultant.optString("region")
                     if (region.isNotBlank() && region != "null") Text(region, color = Color.Gray, fontSize = 11.sp)
                     Text(String.format(Locale.US, "%.1f/10", rating) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -3015,6 +3158,14 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
             val serviceId = consultant.optString("service_id_number").takeUnless { it.isBlank() || it == "null" }
             Text("Адрес офиса: ${office ?: "не указан"}", fontSize = 12.sp, color = Color.DarkGray)
             Text("Служебное удостоверение: ${serviceId ?: "не указан"}", fontSize = 12.sp, color = Color.DarkGray)
+            if (id != currentUserId) {
+                Button(
+                    onClick = { onMessage(consultant) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF128C4A))
+                ) { Text("Написать специалисту", fontWeight = FontWeight.Bold) }
+            }
             OutlinedButton(onClick = {
                 expanded = !expanded
                 if (expanded && docs.isEmpty()) ApiClient.call("GET", "/api/profiles/$id/documents", onSuccess = {
