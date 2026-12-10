@@ -23,7 +23,7 @@ const helperLimiter = rateLimit({ windowMs: 60 * 1000, limit: 12, standardHeader
 
 function buildFreeHelperAnswer(question, relatedArticles = []) {
   const value = String(question || '').toLocaleLowerCase('ru');
-  const kazakh = /[әғқңөұүһі]/i.test(value) || /\b(және|үшін|қалай|қандай|еңбек|жалақы|өтініш)\\b/i.test(value);
+  const kazakh = /[әғқңөұүһі]/i.test(value) || /\b(және|үшін|қалай|қандай|еңбек|жалақы|өтініш)\b/i.test(value);
   const topics = [
     {
       name: 'Семейное право',
@@ -2019,7 +2019,7 @@ app.post('/api/assistant/chat', requireAuth, helperLimiter, asyncRoute(async (re
   } else {
     const created=await pool.query(
       'INSERT INTO ai_conversations(user_id,title) VALUES($1,$2) RETURNING id,title',
-      [req.user.id,message.replace(/\\s+/g,' ').slice(0,180)]
+      [req.user.id,message.replace(/\s+/g,' ').slice(0,180)]
     );
     conversation=created.rows[0];
     createdNew = true;
@@ -2027,7 +2027,7 @@ app.post('/api/assistant/chat', requireAuth, helperLimiter, asyncRoute(async (re
 
   try {
     const initialAnswer = buildFreeHelperAnswer(message);
-    const searchWords = message.split(/\\s+/).filter((word) => word.length > 4).slice(0,2);
+    const searchWords = message.split(/\s+/).filter((word) => word.length > 4).slice(0,2);
     const knowledge = await pool.query(
       `SELECT title,summary,source_url,verified_at FROM knowledge_articles
        WHERE category ILIKE $1 OR title ILIKE $2 OR summary ILIKE $2
