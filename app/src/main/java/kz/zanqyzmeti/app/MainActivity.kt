@@ -126,7 +126,7 @@ private fun statusLabel(value: String): String = when (value.uppercase(Locale.RO
     "NEW" -> "Новая"
     "UNDER_REVIEW" -> "На рассмотрении"
     "RESOLVED" -> "Рассмотрена"
-    "REJECTED" -> "Отклонена"
+    "REJECTED", "DECLINED" -> "Отклонено"
     "CLOSED" -> "Закрыта"
     "OPEN" -> "Открыта"
     "ASSIGNED" -> "Назначен юрист"
@@ -136,13 +136,12 @@ private fun statusLabel(value: String): String = when (value.uppercase(Locale.RO
     "CANCELLED" -> "Отменена"
     "REQUESTED" -> "Заявка подана"
     "INVITED" -> "Приглашение получено"
-    "REJECTED", "DECLINED" -> "Отклонено"
     "NONE" -> "Не состоит в палате"
     "PENDING_ACCEPTANCE" -> "Ожидает согласования"
     "DISPUTED" -> "Спор"
     "ACCEPTED" -> "Принято"
-    "VERIFIED" -> "Подтверждён"
-    "NOT_VERIFIED" -> "Не подтверждён"
+    "VERIFIED" -> "Подтверждено"
+    "NOT_VERIFIED" -> "Не подтверждено"
     else -> value.takeIf { it.isNotBlank() } ?: "—"
 }
 
@@ -161,9 +160,9 @@ private fun deadlineRemaining(value: String): String {
             val days = seconds / 86400
             val hours = (seconds % 86400) / 3600
             val minutes = (seconds % 3600) / 60
-            if (days > 0) "Осталось: $days дн. $hours ч." else if (hours > 0) "Осталось: $hours ч. $minutes мин." else "Осталось: $minutes мин."
+            if (days > 0) "До окончания: $days дн. $hours ч." else if (hours > 0) "До окончания: $hours ч. $minutes мин." else "До окончания: $minutes мин."
         }
-    } catch (_: Exception) { "Срок: $value" }
+    } catch (_: Exception) { "Срок окончания: $value" }
 }
 
 
@@ -277,7 +276,7 @@ fun ZanQyzmetiApp() {
                 ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
                     ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError)
                 }, onError = ::notifyError)
-            tab == "Юристы" ->
+            tab == "Юридические консультанты" ->
                 ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
             tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
@@ -285,7 +284,7 @@ fun ZanQyzmetiApp() {
                     statusText = it.optString("notice", "")
                     busy = false
                 }, onError = ::notifyError)
-            tab == "Палаты" && current.optString("role") == "CHAMBER" ->
+            tab == "Палаты юридических консультантов" && current.optString("role") == "CHAMBER" ->
                 ApiClient.call("GET", "/api/chamber/memberships", onSuccess = { membershipResponse ->
                     memberships = membershipResponse.optJSONArray("memberships").objects()
                     ApiClient.call("GET", "/api/chamber/complaints", onSuccess = {
@@ -295,7 +294,7 @@ fun ZanQyzmetiApp() {
                         }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
-            tab == "Палаты" && current.optString("role") == "CONSULTANT" ->
+            tab == "Палаты юридических консультантов" && current.optString("role") == "CONSULTANT" ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects()
                     ApiClient.call("GET", "/api/consultants/me/chamber-membership", onSuccess = { memberResponse ->
@@ -305,7 +304,7 @@ fun ZanQyzmetiApp() {
                         }, onError = ::notifyError)
                     }, onError = ::notifyError)
                 }, onError = ::notifyError)
-            tab == "Палаты" ->
+            tab == "Палаты юридических консультантов" ->
                 ApiClient.call("GET", "/api/chambers", onSuccess = {
                     chambers = it.optJSONArray("chambers").objects(); busy = false
                 }, onError = ::notifyError)
@@ -398,23 +397,23 @@ fun ZanQyzmetiApp() {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("ЗАҢ ҚЫЗМЕТІ", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                            Text("Маркетплейс юридических услуг", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                            Text("Платформа юридических услуг", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
                         }
                         Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
                     }
                 },
                 bottomBar = {
                     NavigationBar(containerColor = Color.White) {
-                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Юристы", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Юристы", "Жалобы", "Палаты", "Профиль")).forEach { item ->
+                        (if (user!!.optString("role") == "CLIENT") listOf("Главная", "Заявки", "Юридические консультанты", "Жалобы", "Профиль") else listOf("Главная", "Заявки", "Юридические консультанты", "Жалобы", "Палаты юридических консультантов", "Профиль")).forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
                                 onClick = { tab = item; statusText = "" },
                                 icon = {
                                     Icon(when (item) {
                                         "Заявки" -> Icons.Default.Assignment
-                                        "Палаты" -> Icons.Default.AccountBalance
+                                        "Палаты юридических консультантов" -> Icons.Default.AccountBalance
                                         "Жалобы" -> Icons.Default.Assignment
-                                        "Юристы" -> Icons.Default.Person
+                                        "Юридические консультанты" -> Icons.Default.Person
                                         "Профиль" -> Icons.Default.Person
                                         else -> Icons.Default.Home
                                     }, contentDescription = item)
@@ -478,7 +477,7 @@ fun ZanQyzmetiApp() {
                             },
                             busy = busy
                         )
-                        "Юристы" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
+                        "Юридические консультанты" -> ConsultantDirectoryScreen(consultants = publicConsultants, onRefresh = ::reload)
                         "Жалобы" -> ComplaintsScreen(
                             role = user!!.optString("role"), complaints = complaints,
                             onRefresh = ::reload,
@@ -502,7 +501,7 @@ fun ZanQyzmetiApp() {
                             onAcceptAgreement = { request -> ApiClient.call("PATCH", "/api/agreements/${request.optString("agreement_id")}/accept", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onViewDocuments = { request ->
                                 val ownerId = if (user!!.optString("role") == "CLIENT") request.optString("assigned_consultant_id") else request.optString("client_id")
-                                val ownerTitle = if (user!!.optString("role") == "CLIENT") "Документы юриста" else "Документы клиента"
+                                val ownerTitle = if (user!!.optString("role") == "CLIENT") "Документы консультанта" else "Документы клиента"
                                 loadProfileDocuments(ownerId, ownerTitle)
                             },
                             onChat = { request -> chatRequest = request; ApiClient.call("GET", "/api/requests/${request.optString("id")}/messages", onSuccess = { chatMessages = it.optJSONArray("messages").objects() }, onError = ::notifyError) },
@@ -516,7 +515,7 @@ fun ZanQyzmetiApp() {
                             onConfirmCompletion = { request -> ApiClient.call("PATCH", "/api/completions/${request.optString("completion_id")}/confirm", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             busy = busy
                         )
-                        "Палаты" -> ChambersScreen(
+                        "Палаты юридических консультантов" -> ChambersScreen(
                             user = user!!,
                             chambers = chambers,
                             complaints = complaints,
@@ -743,17 +742,17 @@ private fun AuthScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Text("ЗАҢ ҚЫЗМЕТІ", color = Navy, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Text("Юридическая помощь на ваших условиях", color = Color.DarkGray)
+        Text("Юридическая помощь на понятных и согласованных условиях", color = Color.DarkGray)
         Spacer(Modifier.height(22.dp))
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (register) "Самостоятельная регистрация" else "Войти", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text(if (register) "Создание аккаунта" else "Войти", color = Navy, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 if (register) {
-                    OutlinedTextField(name, { name = it }, label = { Text(if (role == "CHAMBER") "ФИО руководителя / представителя" else "ФИО") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(name, { name = it }, label = { Text(if (role == "CHAMBER") "ФИО руководителя или представителя" else "ФИО") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
-                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юрист") })
+                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юридический консультант") })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CHAMBER", onClick = { role = "CHAMBER" }, label = { Text("Палата") })
@@ -765,7 +764,7 @@ private fun AuthScreen(
                     }
                 }
                 OutlinedTextField(phone, { phone = it }, label = { Text("Номер телефона") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
-                OutlinedTextField(password, { password = it }, label = { Text("Пароль (не менее 10 символов при регистрации)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
+                OutlinedTextField(password, { password = it }, label = { Text("Пароль (не менее 10 символов)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
                 if (status.isNotBlank()) Text(status, color = Red, fontSize = 12.sp)
                 Button(
                     onClick = { onAuth(register, name.trim(), phone.trim(), password, role, chamberName.trim(), chamberRegion.trim(), chamberEmail.trim()) },
@@ -774,7 +773,7 @@ private fun AuthScreen(
                         (!register || role != "CHAMBER" || (chamberName.trim().length >= 3 && chamberRegion.trim().length >= 2)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (busy) "Подключение..." else if (register) "Создать аккаунт" else "Войти")
+                    Text(if (busy) "Подключение к сервису…" else if (register) "Создать аккаунт" else "Войти")
                 }
                 TextButton(onClick = { register = !register }) {
                     Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
@@ -881,9 +880,9 @@ private fun ConsultationsScreen(
             IconButton(onClick=onRefresh){Icon(Icons.Default.Refresh,contentDescription="Обновить")}
         }
         if(role=="CONSULTANT") {
-            Text("Опубликуйте свободное время для записи клиентов.",color=Color.Gray,fontSize=12.sp)
-            OutlinedTextField(value=startsAt,onValueChange={startsAt=it},label={Text("Начало: 2026-12-10T10:00:00+05:00")},modifier=Modifier.fillMaxWidth())
-            OutlinedTextField(value=endsAt,onValueChange={endsAt=it},label={Text("Окончание: 2026-12-10T11:00:00+05:00")},modifier=Modifier.fillMaxWidth())
+            Text("Укажите свободное время, в которое клиенты смогут записаться на консультацию.",color=Color.Gray,fontSize=12.sp)
+            OutlinedTextField(value=startsAt,onValueChange={startsAt=it},label={Text("Дата и время начала (например, 10.12.2026, 10:00)")},modifier=Modifier.fillMaxWidth())
+            OutlinedTextField(value=endsAt,onValueChange={endsAt=it},label={Text("Дата и время окончания (например, 10.12.2026, 11:00)")},modifier=Modifier.fillMaxWidth())
             OutlinedTextField(value=location,onValueChange={location=it},label={Text("Адрес (если офлайн)")},modifier=Modifier.fillMaxWidth())
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected=format=="ONLINE",onClick={format="ONLINE"},label={Text("Онлайн")})
@@ -904,14 +903,14 @@ private fun ConsultationsScreen(
                 slots.forEach { slot ->
                     Card(colors=CardDefaults.cardColors(containerColor=Color.White)) {
                         Column(Modifier.fillMaxWidth().padding(10.dp)) {
-                            Text("${slot.optString("starts_at")} — ${slot.optString("ends_at")}",fontWeight=FontWeight.Bold)
+                            Text("${formatTimestamp(slot.optString("starts_at"))} — ${formatTimestamp(slot.optString("ends_at"))}",fontWeight=FontWeight.Bold)
                             Text(if(slot.optString("service_format")=="ONLINE")"Онлайн" else "Офлайн · ${slot.optString("location")}",fontSize=12.sp,color=Color.Gray)
                             OutlinedTextField(value=topic,onValueChange={topic=it},label={Text("Тема консультации")},modifier=Modifier.fillMaxWidth())
                             Button(onClick={onBook(slot.optString("id"),topic)},enabled=topic.trim().length>=5&&!busy){Text("Записаться")}
                         }
                     }
                 }
-                if(slots.isEmpty()) Text("Свободных слотов пока нет.",color=Color.Gray)
+                if(slots.isEmpty()) Text("Пока нет доступного времени для записи.",color=Color.Gray)
             }
         }
         Text("Мои записи",fontWeight=FontWeight.Bold,color=Navy)
@@ -919,9 +918,9 @@ private fun ConsultationsScreen(
             items(bookings,key={it.optString("id")}) { booking ->
                 Card(colors=CardDefaults.cardColors(containerColor=Color.White)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                        Text(if(role=="CLIENT")"Юрист: ${booking.optString("consultant_name")}" else "Клиент: ${booking.optString("client_name")}",fontWeight=FontWeight.Bold,color=Navy)
+                        Text(if(role=="CLIENT")"Консультант: ${booking.optString("consultant_name")}" else "Клиент: ${booking.optString("client_name")}",fontWeight=FontWeight.Bold,color=Navy)
                         Text(booking.optString("topic"))
-                        Text("${booking.optString("starts_at")} · ${booking.optString("status")}",fontSize=12.sp,color=Blue)
+                        Text("${formatTimestamp(booking.optString("starts_at"))} · ${statusLabel(booking.optString("status"))}",fontSize=12.sp,color=Blue)
                         if(role=="CONSULTANT"&&booking.optString("status")=="PENDING") Row {
                             TextButton(onClick={onRespond(booking.optString("id"),"CONFIRMED")}){Text("Подтвердить")}
                             TextButton(onClick={onRespond(booking.optString("id"),"CANCELLED")}){Text("Отменить")}
@@ -957,7 +956,7 @@ private fun HomeScreen(
         item {
             Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
                 Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                    Text("Юридическая помощь на ваших условиях", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text("Юридическая помощь на понятных и согласованных условиях", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         if (role == "CLIENT") "Разместите задачу, предложите бюджет и сравните предложения специалистов."
@@ -994,7 +993,7 @@ private fun HomeScreen(
             }
         }
         if (requests.isEmpty()) {
-            item { Text("Пока нет заявок. Откройте раздел «Заявки», чтобы продолжить.", color = Color.Gray) }
+            item { Text("Заявок пока нет. Перейдите в раздел «Заявки», чтобы создать обращение.", color = Color.Gray) }
         } else {
             items(requests.take(3), key = { it.optString("id") }) { item ->
                 Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
@@ -1052,11 +1051,11 @@ private fun RequestsScreen(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (showHistory) {
-                OutlinedButton(onClick = { showHistory = false }, modifier = Modifier.weight(1f)) { Text("Текущие (\${activeRequests.size})") }
-                Button(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (\${historyRequests.size})") }
+                OutlinedButton(onClick = { showHistory = false }, modifier = Modifier.weight(1f)) { Text("Текущие (${activeRequests.size})") }
+                Button(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (${historyRequests.size})") }
             } else {
-                Button(onClick = { showHistory = false }, modifier = Modifier.weight(1f)) { Text("Текущие (\${activeRequests.size})") }
-                OutlinedButton(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (\${historyRequests.size})") }
+                Button(onClick = { showHistory = false }, modifier = Modifier.weight(1f)) { Text("Текущие (${activeRequests.size})") }
+                OutlinedButton(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (${historyRequests.size})") }
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1158,7 +1157,7 @@ private fun RequestCard(
                 Text(deadlineRemaining(deadline), color = if (deadlineRemaining(deadline) == "Срок истёк") Red else Blue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 val extensionId = item.optString("pending_extension_id")
                 if (extensionId.isNotBlank() && extensionId != "null") {
-                    Text("Запрос на продление до: ${item.optString("proposed_deadline")}", color = Navy, fontSize = 11.sp)
+                    Text("Предлагаемая новая дата: ${formatTimestamp(item.optString("proposed_deadline"))}", color = Navy, fontSize = 11.sp)
                     Text("Причина: ${item.optString("extension_reason")}", color = Color.Gray, fontSize = 11.sp)
                     val currentUserId = if (role == "CLIENT") item.optString("client_id") else item.optString("assigned_consultant_id")
                     if (item.optString("extension_requested_by") != currentUserId) {
@@ -1196,12 +1195,12 @@ private fun RequestCard(
                     }
                 }
                 if (item.optString("status") == "ASSIGNED" || item.optString("status") == "CLOSED") {
-                    Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с юристом") }
-                    OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы юриста") }
+                    Button(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат с консультантом") }
+                    OutlinedButton(onClick = onViewDocuments, modifier = Modifier.fillMaxWidth()) { Text("Документы консультанта") }
                 }
                 if (item.optString("status") == "ASSIGNED") {
                     when (item.optString("agreement_status")) {
-                        "", "null" -> OutlinedButton(onClick = onCreateAgreement, modifier = Modifier.fillMaxWidth()) { Text("Составить договор с юристом") }
+                        "", "null" -> OutlinedButton(onClick = onCreateAgreement, modifier = Modifier.fillMaxWidth()) { Text("Подготовить договор с консультантом") }
                         "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить условия договора") }
                         "ACTIVE" -> Text("Договор согласован. Юрист приступил к работе.", color = Blue, fontSize = 12.sp)
                     }
@@ -1209,8 +1208,8 @@ private fun RequestCard(
                 if (item.optString("completion_status") == "PENDING") {
                     OutlinedButton(onClick = onConfirmCompletion, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить завершение") }
                 } else if (item.optString("completion_status") == "CONFIRMED") {
-                    OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить юриста") }
-                    OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить юриста") }
+                    OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить консультанта") }
+                    OutlinedButton(onClick = onGratitude, modifier = Modifier.fillMaxWidth()) { Text("Поблагодарить консультанта") }
                 }
                 Text("Статус: ${statusLabel(item.optString("status"))}", color = Color.Gray, fontSize = 11.sp)
             }
@@ -1290,9 +1289,9 @@ private fun ChambersScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when (role) {
-                    "CHAMBER" -> "Кабинет палаты"
-                    "CONSULTANT" -> "Палаты и членство"
-                    else -> "Палаты"
+                    "CHAMBER" -> "Кабинет палаты юридических консультантов"
+                    "CONSULTANT" -> "Палата и членство"
+                    else -> "Палаты юридических консультантов"
                 },
                 fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.weight(1f)
             )
@@ -1301,7 +1300,7 @@ private fun ChambersScreen(
         if (isChamber) {
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {
-                    Text("Объявление для всех членов палаты", color = Navy, fontWeight = FontWeight.Bold)
+                    Text("Объявление для членов палаты", color = Navy, fontWeight = FontWeight.Bold)
                     OutlinedTextField(announcementTitle, { announcementTitle = it }, label = { Text("Заголовок") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(announcementBody, { announcementBody = it }, label = { Text("Текст объявления") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
                     Button(onClick = {
@@ -1330,7 +1329,7 @@ private fun ChambersScreen(
                     }
                 }
                 item {
-                    Text("Поиск зарегистрированных консультантов", color = Navy, fontWeight = FontWeight.Bold)
+                    Text("Поиск юридических консультантов", color = Navy, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = search, onValueChange = { search = it },
                         label = { Text("ФИО или номер телефона") },
@@ -1348,13 +1347,13 @@ private fun ChambersScreen(
                                 TextButton(onClick = { openConsultantProfile(consultant) }, contentPadding = PaddingValues(0.dp)) {
                                     Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
                                 }
-                                Text("Найденный консультант · нажмите на ФИО для просмотра профиля", color = Color.Gray, fontSize = 11.sp)
+                                Text("Найденный специалист. Нажмите на ФИО, чтобы открыть профиль.", color = Color.Gray, fontSize = 11.sp)
                                 OutlinedButton(onClick = { onInvite(consultant.optString("id")) }) { Text("Пригласить в палату") }
                             }
                         }
                     }
                 }
-                item { Text("Заявки и членство", color = Navy, fontWeight = FontWeight.Bold) }
+                item { Text("Заявки на вступление и членство", color = Navy, fontWeight = FontWeight.Bold) }
                 if (memberships.isEmpty()) item { Text("Заявок на вступление пока нет.", color = Color.Gray) }
                 items(memberships, key = { it.optString("id") }) { membership ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
@@ -1367,7 +1366,7 @@ private fun ChambersScreen(
                             val memberServiceId = membership.optString("service_id_number").takeUnless { it.isBlank() || it == "null" }
                             Text("Адрес офиса: ${memberOffice ?: "не указан"}", fontSize = 12.sp)
                             Text("Номер служебного удостоверения: ${memberServiceId ?: "не указан"}", fontSize = 12.sp)
-                            OutlinedButton(onClick = { openConsultantProfile(membership) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть профиль юриста") }
+                            OutlinedButton(onClick = { openConsultantProfile(membership) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть профиль консультанта") }
                             if (membership.optString("status") == "REQUESTED") {
                                 Text("После принятия палата сможет установить сумму и дату оплаты взноса.", color = Color.Gray, fontSize = 11.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1418,7 +1417,7 @@ private fun ChambersScreen(
                 items(gratitudes, key = { it.optString("id") }) { gratitude ->
                     Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
                         Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                            Text("Юрист: ${gratitude.optString("consultant_name")}", color = Navy, fontWeight = FontWeight.Bold)
+                            Text("Консультант: ${gratitude.optString("consultant_name")}", color = Navy, fontWeight = FontWeight.Bold)
                             Text("Клиент: ${gratitude.optString("client_name")}", color = Color.Gray, fontSize = 12.sp)
                             Text(gratitude.optString("message"), fontSize = 13.sp)
                             Text(gratitude.optString("request_title"), color = Blue, fontSize = 11.sp)
@@ -1435,7 +1434,7 @@ private fun ChambersScreen(
                             Text(complaint.optString("description"), fontSize = 13.sp)
                             Text("Статус: ${statusLabel(complaint.optString("status"))}", color = Blue, fontSize = 12.sp)
                             if (complaint.optString("status") == "NEW") {
-                                OutlinedButton(onClick = { onUpdateComplaint(complaint.optString("id")) }) { Text("Принять в рассмотрение") }
+                                OutlinedButton(onClick = { onUpdateComplaint(complaint.optString("id")) }) { Text("Принять обращение к рассмотрению") }
                             }
                         }
                     }
@@ -1775,7 +1774,7 @@ private fun ProfileScreen(
                             ApiClient.call("GET", "/api/my/documents", onSuccess = { documents = it.optJSONArray("documents").objects() }, onError = { uploadStatus = it })
                         }, onError = { uploadStatus = it })
                 }
-            } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось прочитать файл." }
+            } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось открыть выбранный файл." }
         }
     }
     LaunchedEffect(user.optString("avatar_url")) {
@@ -1804,7 +1803,7 @@ private fun ProfileScreen(
                         }
                     }
                     OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/jpeg", "image/png")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Добавить / изменить фото профиля")
+                        Text("Добавить или изменить фотографию профиля")
                     }
                     if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") TextButton(onClick = { onDeleteAvatar(); avatarBitmap = null; user.put("avatar_url", JSONObject.NULL); uploadStatus = "Фото профиля удалено." }, modifier = Modifier.fillMaxWidth()) { Text("Удалить фото профиля", color = Red) }
                     Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
@@ -1826,12 +1825,12 @@ private fun ProfileScreen(
                 OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(bio, { bio = it }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
                 OutlinedTextField(officeAddress, { officeAddress = it }, label = { Text("Адрес офиса") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(serviceIdNumber, { serviceIdNumber = it }, label = { Text("Номер служебного удостоверения") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(serviceIdNumber, { serviceIdNumber = it }, label = { Text("Номер удостоверения") }, modifier = Modifier.fillMaxWidth())
                 Text("Статус, который увидят все пользователи", color = Navy, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilterChip(selected = publicStatus == "AVAILABLE", onClick = { publicStatus = "AVAILABLE" }, label = { Text("Принимаю") })
-                    FilterChip(selected = publicStatus == "BUSY", onClick = { publicStatus = "BUSY" }, label = { Text("Занят") })
-                    FilterChip(selected = publicStatus == "UNAVAILABLE", onClick = { publicStatus = "UNAVAILABLE" }, label = { Text("Не принимаю") })
+                    FilterChip(selected = publicStatus == "AVAILABLE", onClick = { publicStatus = "AVAILABLE" }, label = { Text("Доступен для заказов") })
+                    FilterChip(selected = publicStatus == "BUSY", onClick = { publicStatus = "BUSY" }, label = { Text("Временно занят") })
+                    FilterChip(selected = publicStatus == "UNAVAILABLE", onClick = { publicStatus = "UNAVAILABLE" }, label = { Text("Не принимаю заказы") })
                 }
                 Button(
                     onClick = {
@@ -1851,19 +1850,19 @@ private fun ProfileScreen(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Сохранить и отправить на проверку") }
-                Text("После изменения профиля статус проверки сбрасывается до повторного подтверждения.", color = Color.Gray, fontSize = 11.sp)
+                Text("После изменения профиля сведения могут быть направлены на повторную проверку.", color = Color.Gray, fontSize = 11.sp)
             }
         }
         if (role == "CONSULTANT") {
             item {
                 Text("Выписка о членстве в палате", color = Navy, fontWeight = FontWeight.Bold)
                 val membershipDate = user.optString("membership_accepted_at").takeIf { it.isNotBlank() && it != "null" }?.take(10)
-                Text(if (membershipDate != null) "Дата приёма в членство: $membershipDate" else "Дата приёма появится после подтверждения членства палатой.", color = Color.Gray, fontSize = 12.sp)
+                Text(if (membershipDate != null) "Дата приёма в членство: $membershipDate" else "Дата вступления в членство появится после подтверждения палатой.", color = Color.Gray, fontSize = 12.sp)
                 val certificateId = user.optString("membership_certificate_document_id")
                 if (certificateId.isNotBlank() && certificateId != "null") {
-                    Text("Выписка прикреплена и отображается в публичной карточке.", color = Blue, fontSize = 12.sp)
+                    Text("Выписка добавлена и отображается в открытой карточке профиля.", color = Blue, fontSize = 12.sp)
                 } else {
-                    Text("Прикрепите выписку из палаты. Файл будет доступен всем пользователям приложения.", color = Color.Gray, fontSize = 11.sp)
+                    Text("Добавьте выписку, выданную палатой. Она будет отображаться в открытой карточке профиля.", color = Color.Gray, fontSize = 11.sp)
                 }
                 OutlinedButton(onClick = { membershipCertificatePicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) },
                     enabled = user.optString("membership_status") == "ACTIVE", modifier = Modifier.fillMaxWidth()) {
@@ -1924,7 +1923,7 @@ private fun ProfileScreen(
             }
         }
         item {
-            OutlinedButton(onClick = { showDeleteAccount = true }, modifier = Modifier.fillMaxWidth()) { Text("Удалить мой профиль", color = Red) }
+            OutlinedButton(onClick = { showDeleteAccount = true }, modifier = Modifier.fillMaxWidth()) { Text("Удалить профиль", color = Red) }
         }
         item {
             OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
@@ -1960,8 +1959,8 @@ private fun ExtensionDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit
         title = { Text("Продление срока услуги") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Действующий срок: "+request.optString("agreement_deadline_at"), color = Navy, fontSize = 12.sp)
-                OutlinedTextField(days, { days = it.filter(Char::isDigit).take(3) }, label = { Text("Продлить на сколько дней?") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                Text("Текущий срок: "+formatTimestamp(request.optString("agreement_deadline_at")), color = Navy, fontSize = 12.sp)
+                OutlinedTextField(days, { days = it.filter(Char::isDigit).take(3) }, label = { Text("Количество дополнительных дней") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(reason, { reason = it }, label = { Text("Причина продления") }, minLines = 3)
                 Text("Новая дата будет применена только после согласия второй стороны.", color = Color.Gray, fontSize = 11.sp)
             }
@@ -1969,7 +1968,7 @@ private fun ExtensionDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit
         confirmButton = {
             Button(onClick = {
                 onSubmit(JSONObject().put("proposedDeadline", isoDate(days.toLong())).put("reason", reason.trim()))
-            }, enabled = (days.toIntOrNull() ?: 0) in 1..365 && reason.trim().length >= 10) { Text("Отправить запрос") }
+            }, enabled = (days.toIntOrNull() ?: 0) in 1..365 && reason.trim().length >= 10) { Text("Отправить запрос на продление") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
@@ -1985,12 +1984,12 @@ private fun CreateRequestDialog(onDismiss: () -> Unit, onSubmit: (JSONObject) ->
     var region by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Новая заявка") },
+        title = { Text("Создание заявки") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 OutlinedTextField(title, { title = it }, label = { Text("Кратко опишите задачу") }, singleLine = true)
                 OutlinedTextField(category, { category = it }, label = { Text("Категория") }, singleLine = true)
-                OutlinedTextField(description, { description = it }, label = { Text("Подробности (от 30 символов)") }, minLines = 3)
+                OutlinedTextField(description, { description = it }, label = { Text("Описание задачи (не менее 30 символов)") }, minLines = 3)
                 OutlinedTextField(min, { min = it.filter(Char::isDigit) }, label = { Text("Минимальная цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("Максимальная цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(region, { region = it }, label = { Text("Город/регион") }, singleLine = true)
@@ -2022,12 +2021,12 @@ private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit:
     var message by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Предложить условия") },
+        title = { Text("Предложение по заявке") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
                 OutlinedTextField(price, { price = it.filter(Char::isDigit) }, label = { Text("Ваша цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(message, { message = it }, label = { Text("Что входит в услугу?") }, minLines = 3)
+                OutlinedTextField(message, { message = it }, label = { Text("Опишите, какие работы входят в стоимость") }, minLines = 3)
             }
         },
         confirmButton = {
@@ -2044,12 +2043,12 @@ private fun ConsultantDirectoryScreen(consultants: List<JSONObject>, onRefresh: 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Юристы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Публичные карточки специалистов приложения", color = Color.Gray, fontSize = 12.sp)
+                Text("Юридические консультанты", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Каталог юридических консультантов", color = Color.Gray, fontSize = 12.sp)
             }
             IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") }
         }
-        if (consultants.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Список юристов пока пуст.", color = Color.Gray) }
+        if (consultants.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока нет доступных специалистов.", color = Color.Gray) }
         else LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             items(consultants, key = { it.optString("id") }) { ConsultantDirectoryCard(it) }
         }
@@ -2075,7 +2074,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
     val rating = consultant.optDouble("average_rating", 0.0)
     val stars = ((rating / 2.0) + 0.5).toInt().coerceIn(0,5)
     val status = when (consultant.optString("public_status")) {
-        "BUSY" -> "Занят"
+        "BUSY" -> "Временно занят"
         "UNAVAILABLE" -> "Временно не принимает"
         else -> "Принимает обращения"
     }
@@ -2124,7 +2123,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                     Text("Специализация: " + (0 until specialties.length()).joinToString(", ") { specialties.optString(it) }, fontSize = 12.sp)
                 }
                 if (consultant.optString("bio").isNotBlank()) Text("О себе: ${consultant.optString("bio")}", fontSize = 12.sp)
-                Text("Репутация 360°", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Показатели качества услуг", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 reputation?.let { rep ->
                     Text("Качество услуги: ${rep.optString("quality_average","—")} / 10",fontSize=11.sp)
                     Text("Соблюдение сроков: ${rep.optString("deadline_average","—")} / 10",fontSize=11.sp)
@@ -2132,7 +2131,7 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                     Text("Соответствие результата договору: ${rep.optString("result_average","—")} / 10",fontSize=11.sp)
                 } ?: Text("Показатели качества загрузятся при открытии карточки.",color=Color.Gray,fontSize=10.sp)
                 Text("Документы профиля", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                if (docs.isEmpty()) Text("Публичные документы пока не прикреплены.", color = Color.Gray, fontSize = 11.sp)
+                if (docs.isEmpty()) Text("Общедоступные документы пока не добавлены.", color = Color.Gray, fontSize = 11.sp)
                 docs.forEach { doc ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -2166,7 +2165,7 @@ private fun ServiceReviewDialog(
     var comment by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Оценить участника услуги") },
+        title = { Text("Оценить качество оказанной услуги") },
         text = {
             Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
@@ -2311,10 +2310,10 @@ private fun ComplaintDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit
     var description by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Жалоба в палату") },
+        title = { Text("Обращение в палату") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Обращение будет направлено в палату консультанта, закреплённого за заявкой.", fontSize = 12.sp, color = Color.Gray)
+                Text("Обращение будет направлено в палату, к которой относится консультант по вашей заявке.", fontSize = 12.sp, color = Color.Gray)
                 OutlinedTextField(subject, { subject = it }, label = { Text("Тема") }, singleLine = true)
                 OutlinedTextField(description, { description = it }, label = { Text("Обстоятельства (от 30 символов)") }, minLines = 4)
             }
@@ -2347,7 +2346,7 @@ private fun ProposalsDialog(
         title = { Text("Отклики на заявку") },
         text = {
             if (proposals.isEmpty()) {
-                Text("Откликов пока нет.")
+                Text("Пока нет откликов на заявку.")
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 420.dp)) {
                     items(proposals, key = { it.optString("id") }) { proposal ->
@@ -2380,7 +2379,7 @@ private fun roleLabel(role: String): String = when (role) {
 @Composable
 private fun ComplaintsScreen(role: String, complaints: List<JSONObject>, onRefresh: () -> Unit, onAccept: (JSONObject) -> Unit, onOpenChat: (JSONObject) -> Unit) {
  var selectedProfile by remember { mutableStateOf<Pair<String,List<JSONObject>>?>(null) }
- val grouped = complaints.groupBy { item -> if (role == "CLIENT") item.optString("consultant_name").ifBlank { "Юрист" } else item.optString("client_name").ifBlank { "Профиль заявителя" } }.toList().sortedBy { it.first.lowercase() }
+ val grouped = complaints.groupBy { item -> if (role == "CLIENT") item.optString("consultant_name").ifBlank { "Юридический консультант" } else item.optString("client_name").ifBlank { "Профиль заявителя" } }.toList().sortedBy { it.first.lowercase() }
  Column(Modifier.fillMaxSize().padding(16.dp)) {
   Row(verticalAlignment = Alignment.CenterVertically) { Text("Жалобы", color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить") } }
   Text("Сведения о жалобах скрыты в списке. Нажмите на имя профиля, чтобы открыть материалы.", color = Color.Gray, fontSize = 12.sp)
@@ -2398,20 +2397,20 @@ private fun ComplaintsScreen(role: String, complaints: List<JSONObject>, onRefre
    items(profileComplaints, key = { it.optString("id") }) { item -> Card(colors = CardDefaults.cardColors(containerColor = Pale)) { Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
     Text(item.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
     if (item.optString("client_name").isNotBlank()) Text("Заявитель: " + item.optString("client_name"), fontSize = 11.sp, color = Color.Gray)
-    if (item.optString("consultant_name").isNotBlank()) Text("Юрист: " + item.optString("consultant_name"), fontSize = 11.sp, color = Color.Gray)
+    if (item.optString("consultant_name").isNotBlank()) Text("Консультант: " + item.optString("consultant_name"), fontSize = 11.sp, color = Color.Gray)
     if (item.optString("chamber_name").isNotBlank()) Text("Палата: " + item.optString("chamber_name"), fontSize = 11.sp, color = Color.Gray)
     if (item.optString("client_phone").isNotBlank()) Text("Телефон заявителя: " + item.optString("client_phone"), fontSize = 11.sp, color = Color.Gray)
-    if (item.optString("consultant_phone").isNotBlank()) Text("Телефон юриста: " + item.optString("consultant_phone"), fontSize = 11.sp, color = Color.Gray)
+    if (item.optString("consultant_phone").isNotBlank()) Text("Телефон консультанта: "  + item.optString("consultant_phone"), fontSize = 11.sp, color = Color.Gray)
     if (item.optString("consultant_office_address").isNotBlank()) Text("Адрес офиса: " + item.optString("consultant_office_address"), fontSize = 11.sp, color = Color.Gray)
-    if (item.optString("consultant_service_id").isNotBlank()) Text("Служебное удостоверение: " + item.optString("consultant_service_id"), fontSize = 11.sp, color = Color.Gray)
+    if (item.optString("consultant_service_id").isNotBlank()) Text("Удостоверение: "  + item.optString("consultant_service_id"), fontSize = 11.sp, color = Color.Gray)
     if (item.optString("consultant_registration_number").isNotBlank()) Text("Регистрационный номер: " + item.optString("consultant_registration_number"), fontSize = 11.sp, color = Color.Gray)
     if (item.optString("consultant_region").isNotBlank()) Text("Регион: " + item.optString("consultant_region"), fontSize = 11.sp, color = Color.Gray)
-    if (item.optString("consultant_experience_years").isNotBlank()) Text("Опыт работы: " + item.optString("consultant_experience_years") + " лет", fontSize = 11.sp, color = Color.Gray)
+    if (item.optString("consultant_experience_years").isNotBlank()) Text("Стаж работы: "  + item.optString("consultant_experience_years") + " лет", fontSize = 11.sp, color = Color.Gray)
     Text(item.optString("description"), fontSize = 13.sp)
-    Text("Дата: " + formatTimestamp(item.optString("created_at")), color = Color.Gray, fontSize = 10.sp)
+    Text("Дата подачи: " + formatTimestamp(item.optString("created_at")), color = Color.Gray, fontSize = 10.sp)
     Text("Статус: " + statusLabel(item.optString("status")), color = Blue, fontSize = 12.sp)
     if (item.optString("resolution").isNotBlank()) Text("Решение: " + item.optString("resolution"), fontSize = 12.sp)
-    if (role == "CHAMBER" && item.optString("status") == "NEW") Button(onClick = { onAccept(item) }, modifier = Modifier.fillMaxWidth()) { Text("Принять в рассмотрение") }
+    if (role == "CHAMBER" && item.optString("status") == "NEW") Button(onClick = { onAccept(item) }, modifier = Modifier.fillMaxWidth()) { Text("Принять обращение к рассмотрению") }
     else if (item.optString("status") != "NEW") OutlinedButton(onClick = { onOpenChat(item) }, modifier = Modifier.fillMaxWidth()) { Text("Открыть чат рассмотрения") }
     else Text("Чат откроется после принятия жалобы палатой.", color = Color.Gray, fontSize = 11.sp)
    } } }
@@ -2434,7 +2433,7 @@ private fun ComplaintChatDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(complaint.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
-                Text("Общий чат заявителя, юриста и палаты", color = Color.Gray, fontSize = 11.sp)
+                Text("Общий чат клиента, юридического консультанта и палаты", color = Color.Gray, fontSize = 11.sp)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Статус: "+statusLabel(complaint.optString("status")), modifier = Modifier.weight(1f), color = Blue, fontSize = 11.sp)
                     TextButton(onClick = onRefresh) { Text("Обновить") }
@@ -2444,7 +2443,7 @@ private fun ComplaintChatDialog(
                         val own = message.optString("sender_id") == user.optString("id")
                         val roleName = when (message.optString("sender_role")) {
                             "CLIENT" -> "Заявитель"
-                            "CONSULTANT" -> "Юрист"
+                            "CONSULTANT" -> "Юридический консультант"
                             "CHAMBER" -> "Представитель палаты"
                             else -> message.optString("sender_name", "Участник")
                         }
@@ -2484,14 +2483,14 @@ private fun ChatDialog(
             val normalized = when (mime) { "image/jpg","image/pjpeg" -> "image/jpeg"; else -> mime }
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
             if (normalized !in listOf("application/pdf","image/jpeg","image/png")) {
-                android.widget.Toast.makeText(context,"Разрешены PDF, JPG и PNG.",android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(context,"Поддерживаются файлы PDF, JPG и PNG.",android.widget.Toast.LENGTH_LONG).show()
             } else if (bytes.isEmpty() || bytes.size > 6*1024*1024) {
-                android.widget.Toast.makeText(context,"Файл пустой или больше 6 МБ.",android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(context,"Файл пустой или превышает допустимый размер 6 МБ.",android.widget.Toast.LENGTH_LONG).show()
             } else {
                 onAttach(uri.lastPathSegment?.substringAfterLast('/') ?: "Вложение",normalized,Base64.encodeToString(bytes,Base64.NO_WRAP))
             }
         } catch (_: Exception) {
-            android.widget.Toast.makeText(context,"Не удалось прочитать файл.",android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(context,"Не удалось открыть выбранный файл.",android.widget.Toast.LENGTH_LONG).show()
         }
     }
     AlertDialog(
@@ -2501,7 +2500,7 @@ private fun ChatDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Переписка клиента и юриста", modifier = Modifier.weight(1f), color = Color.Gray, fontSize = 11.sp)
+                    Text("Переписка клиента и юридического консультанта", modifier = Modifier.weight(1f), color = Color.Gray, fontSize = 11.sp)
                     TextButton(onClick = onRefresh) { Text("Обновить") }
                 }
                 LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2510,7 +2509,7 @@ private fun ChatDialog(
                         Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
                             Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
-                            Text("Отправлено: " + formatTimestamp(message.optString("created_at")), color = Color.Gray, fontSize = 9.sp)
+                            Text("Время отправки: " + formatTimestamp(message.optString("created_at")), color = Color.Gray, fontSize = 9.sp)
                             if (message.optString("attachment_url").startsWith("https://")) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
