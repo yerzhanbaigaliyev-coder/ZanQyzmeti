@@ -124,7 +124,7 @@ app.post('/api/auth/login', authLimiter, asyncRoute(async (req, res) => {
 app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, u.phone, u.role, u.status, u.chamber_id, u.avatar_url,
-            cp.verification_status, cp.membership_status, cp.chamber_id AS consultant_chamber_id, cp.registration_number, cp.region,
+            cp.verification_status, cp.verification_note, cp.membership_status, cp.chamber_id AS consultant_chamber_id, cp.registration_number, cp.region,
             cp.experience_years, cp.specialties, cp.bio, cp.office_address, cp.service_id_number, cp.public_status,
             cp.membership_accepted_at, cp.membership_certificate_document_id
      FROM users u LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
