@@ -21,7 +21,7 @@ services:
       - key: PUBLIC_BASE_URL
         value: https://zanqyzmeti-api.onrender.com
       - key: OPENAI_MODEL
-        value: gpt-6.2-sol
+        value: gpt-6.2-astra
       - key: OPENAI_API_KEY
         sync: false
       - key: FREEDOMPAY_MERCHANT_ID
