@@ -1915,7 +1915,7 @@ app.get('/api/assistant/conversations/:id', requireAuth, asyncRoute(async (req,r
   );
   if(!conversation.rows[0]) return res.status(404).json({error:'AI_CONVERSATION_NOT_FOUND'});
   const messages=await pool.query(
-    'SELECT id,role,content,created_at FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at ASC LIMIT 200',
+    'SELECT id,role,content,citations,created_at FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at ASC LIMIT 200',
     [req.params.id]
   );
   res.json({conversation:conversation.rows[0],messages:messages.rows});
@@ -1929,6 +1929,7 @@ app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,re
   }
 
   let conversation;
+  let createdNew = false;
   if(conversationId) {
     const found=await pool.query(
       'SELECT id,title FROM ai_conversations WHERE id=$1 AND user_id=$2',
@@ -1942,34 +1943,43 @@ app.post('/api/assistant/chat', requireAuth, aiLimiter, asyncRoute(async (req,re
       [req.user.id,message.replace(/\\s+/g,' ').slice(0,180)]
     );
     conversation=created.rows[0];
+    createdNew = true;
   }
 
-  const previous=await pool.query(
-    'SELECT role,content FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 23',
-    [conversation.id]
-  );
-  const history=previous.rows.reverse().map((item)=>({role:item.role,content:item.content}));
-  history.push({role:'USER',content:message});
+  try {
+    const previous=await pool.query(
+      'SELECT role,content FROM ai_messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 23',
+      [conversation.id]
+    );
+    const history=previous.rows.reverse().map((item)=>({role:item.role,content:item.content}));
+    history.push({role:'USER',content:message});
 
-  const generated=await generateLegalConsultation(history);
-  const insertedUser=await pool.query(
-    "INSERT INTO ai_messages(conversation_id,role,content) VALUES($1,'USER',$2) RETURNING id,role,content,created_at",
-    [conversation.id,message]
-  );
-  const insertedAssistant=await pool.query(
-    "INSERT INTO ai_messages(conversation_id,role,content,model) VALUES($1,'ASSISTANT',$2,$3) RETURNING id,role,content,created_at,model",
-    [conversation.id,generated.answer,generated.model]
-  );
-  await pool.query('UPDATE ai_conversations SET updated_at=NOW() WHERE id=$1',[conversation.id]);
-  await audit(req.user.id,'AI_LEGAL_CONSULTATION','AI_CONVERSATION',conversation.id,{model:generated.model});
-  res.json({
-    conversationId:conversation.id,
-    title:conversation.title,
-    userMessage:insertedUser.rows[0],
-    assistantMessage:insertedAssistant.rows[0],
-    model:generated.model,
-    disclaimer:'Ответ сформирован искусственным интеллектом и носит информационный характер. Он не заменяет заключение адвоката или юридического консультанта. Проверьте актуальную редакцию законодательства Республики Казахстан.'
-  });
+    const generated=await generateLegalConsultation(history);
+    const citations=Array.isArray(generated.citations) ? generated.citations.slice(0,12) : [];
+    const insertedUser=await pool.query(
+      "INSERT INTO ai_messages(conversation_id,role,content) VALUES($1,'USER',$2) RETURNING id,role,content,created_at",
+      [conversation.id,message]
+    );
+    const insertedAssistant=await pool.query(
+      "INSERT INTO ai_messages(conversation_id,role,content,model,citations) VALUES($1,'ASSISTANT',$2,$3,$4::jsonb) RETURNING id,role,content,created_at,model,citations",
+      [conversation.id,generated.answer,generated.model,JSON.stringify(citations)]
+    );
+    await pool.query('UPDATE ai_conversations SET updated_at=NOW() WHERE id=$1',[conversation.id]);
+    await audit(req.user.id,'AI_LEGAL_CONSULTATION','AI_CONVERSATION',conversation.id,{model:generated.model,citationCount:citations.length});
+    res.json({
+      conversationId:conversation.id,
+      title:conversation.title,
+      userMessage:insertedUser.rows[0],
+      assistantMessage:insertedAssistant.rows[0],
+      model:generated.model,
+      disclaimer:'Ответ сформирован ИИ и носит информационный характер, а не заменяет индивидуальное заключение адвоката или юридического консультанта. Источники приведены для самостоятельной проверки. Уточняйте редакцию закона на дату события.'
+    });
+  } catch(error) {
+    if(createdNew) {
+      await pool.query('DELETE FROM ai_conversations WHERE id=$1 AND user_id=$2',[conversation.id,req.user.id]).catch(() => {});
+    }
+    throw error;
+  }
 }));
 
 app.delete('/api/assistant/conversations/:id', requireAuth, asyncRoute(async (req,res) => {
