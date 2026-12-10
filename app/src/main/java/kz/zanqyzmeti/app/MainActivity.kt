@@ -1106,7 +1106,7 @@ private fun AuthScreen(
                     Text("Выберите тип аккаунта", fontWeight = FontWeight.Medium, color = Navy)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "CLIENT", onClick = { role = "CLIENT" }, label = { Text("Клиент") })
-                        FilterChip(selected = role in listOf("CONSULTANT", "ADVOCATE"), onClick = { role = "CONSULTANT" }, label = { Text("Юр. консультант") })
+                        FilterChip(selected = role == "CONSULTANT", onClick = { role = "CONSULTANT" }, label = { Text("Юр. консультант") })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = role == "ADVOCATE", onClick = { role = "ADVOCATE" }, label = { Text("Адвокат") })
@@ -1356,7 +1356,7 @@ private fun ConsultationsScreen(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("РАСПИСАНИЕ И ЗАПИСЬ", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Text("Консультации", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    Text(if (role == "CONSULTANT") "Управляйте временем приёма" else "Выберите специалиста и время", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                    Text(if (role in listOf("CONSULTANT", "ADVOCATE")) "Управляйте временем приёма" else "Выберите специалиста и время", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
                 }
                 IconButton(onClick=onRefresh){Icon(Icons.Default.Refresh,contentDescription="Обновить",tint=Color.White)}
             }
@@ -1659,6 +1659,7 @@ private fun RequestsScreen(
     onReview: (JSONObject) -> Unit,
     onCreateAgreement: (JSONObject) -> Unit,
     onAcceptAgreement: (JSONObject) -> Unit,
+    onPay: (JSONObject) -> Unit,
     onViewDocuments: (JSONObject) -> Unit,
     onChat: (JSONObject) -> Unit,
     onComplete: (JSONObject) -> Unit,
@@ -1788,6 +1789,7 @@ private fun RequestCard(
     onReview: () -> Unit,
     onCreateAgreement: () -> Unit,
     onAcceptAgreement: () -> Unit,
+    onPay: () -> Unit,
     onViewDocuments: () -> Unit,
     onChat: () -> Unit,
     onComplete: () -> Unit,
@@ -1864,6 +1866,21 @@ private fun RequestCard(
                         "", "null" -> OutlinedButton(onClick = onCreateAgreement, modifier = Modifier.fillMaxWidth()) { Text("Подготовить договор с консультантом") }
                         "PENDING_ACCEPTANCE" -> OutlinedButton(onClick = onAcceptAgreement, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить условия договора") }
                         "ACTIVE" -> Text("Договор согласован. Юрист приступил к работе.", color = Blue, fontSize = 12.sp)
+                    }
+                }
+                if (item.optString("agreement_status") in listOf("ACTIVE", "COMPLETION_PENDING", "COMPLETED")) {
+                    if (item.optString("payment_status") == "SUCCEEDED") {
+                        Text("✓ Оплата подтверждена платёжным провайдером", color = Color(0xFF16804A), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    } else {
+                        val timing = item.optString("agreement_payment_timing")
+                        val canPay = timing == "BEFORE" || (timing == "AFTER" && item.optString("completion_status") in listOf("PENDING", "CONFIRMED"))
+                        if (canPay && (item.optDouble("agreement_amount", 0.0) > 0.0)) {
+                            Button(onClick = onPay, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Red)) {
+                                Text("Оплатить ${item.money("agreement_amount")} через Freedom Pay")
+                            }
+                        } else if (timing == "MILESTONE") {
+                            Text("Поэтапная онлайн-оплата появится после согласования этапов договора.", color = Color.Gray, fontSize = 11.sp)
+                        }
                     }
                 }
                 if (item.optString("completion_status") == "PENDING") {
@@ -2372,6 +2389,8 @@ private fun ProfileScreen(
     var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
     var officeAddress by remember(user) { mutableStateOf(user.optString("office_address").takeUnless { it == "null" } ?: "") }
     var serviceIdNumber by remember(user) { mutableStateOf(user.optString("service_id_number").takeUnless { it == "null" } ?: "") }
+    var advocateLicenseNumber by remember(user) { mutableStateOf(user.optString("advocate_license_number").takeUnless { it == "null" } ?: "") }
+    var advocateLicenseIssuedAt by remember(user) { mutableStateOf(user.optString("advocate_license_issued_at").takeUnless { it == "null" }?.take(10) ?: "") }
     var publicStatus by remember(user) { mutableStateOf(user.optString("public_status").takeUnless { it == "null" }?.takeIf { it in listOf("AVAILABLE","BUSY","UNAVAILABLE") } ?: "AVAILABLE") }
     var documents by remember { mutableStateOf(emptyList<JSONObject>()) }
     var receivedGratitudes by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -2386,7 +2405,7 @@ private fun ProfileScreen(
             ApiClient.call("GET", "/api/profiles/${user.optString("id")}/reputation", onSuccess = {
                 ownRating = it.optJSONObject("rating")
                 ownReviews = it.optJSONArray("reviews").objects()
-                if (role == "CONSULTANT") receivedGratitudes = it.optJSONArray("gratitudes").objects()
+                if (role in listOf("CONSULTANT", "ADVOCATE")) receivedGratitudes = it.optJSONArray("gratitudes").objects()
             }, onError = {})
         }
     }
