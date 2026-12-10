@@ -759,7 +759,23 @@ fun ZanQyzmetiApp() {
                                         statusText = response.optString("message")
                                     }, onError = ::notifyError)
                             },
-                            onLogout = { ApiClient.token = null; user = null; requests = emptyList(); statusText = "" },
+                            onLogout = {
+                                val finishLogout = {
+                                    ApiClient.token = null
+                                    user = null
+                                    requests = emptyList()
+                                    statusText = ""
+                                }
+                                if (ApiClient.token != null && FirebaseApp.getApps(context).isNotEmpty()) {
+                                    FirebaseMessaging.getInstance().token.addOnSuccessListener { deviceToken ->
+                                        ApiClient.call(
+                                            "DELETE", "/api/push-tokens", JSONObject().put("token", deviceToken),
+                                            onSuccess = { finishLogout() },
+                                            onError = { finishLogout() }
+                                        )
+                                    }.addOnFailureListener { finishLogout() }
+                                } else finishLogout()
+                            },
                             onDeleteDocument = { id -> ApiClient.call("DELETE", "/api/profile-documents/$id", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onDeleteAvatar = { ApiClient.call("DELETE", "/api/profile/avatar", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onDeleteAccount = { password -> ApiClient.call("DELETE", "/api/account", JSONObject().put("password", password), onSuccess = { ApiClient.token = null; user = null; statusText = it.optString("message") }, onError = ::notifyError) },
@@ -2811,6 +2827,9 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
     }
     val rating = consultant.optDouble("average_rating", 0.0)
     val stars = ((rating / 2.0) + 0.5).toInt().coerceIn(0,5)
+    val professionalRole = consultant.optString("professional_role")
+    val professionalTitle = if (professionalRole == "ADVOCATE") "Адвокат" else "Юридический консультант"
+    val advocateLicense = consultant.optString("advocate_license_number").takeUnless { it.isBlank() || it == "null" }
     val status = when (consultant.optString("public_status")) {
         "BUSY" -> "Временно занят"
         "UNAVAILABLE" -> "Временно не принимает"
@@ -2831,6 +2850,10 @@ private fun ConsultantDirectoryCard(consultant: JSONObject) {
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(consultant.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(professionalTitle, color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    if (professionalRole == "ADVOCATE" && advocateLicense != null) {
+                        Text("Лицензия № $advocateLicense", color = Color(0xFF52637B), fontSize = 10.sp)
+                    }
                     Text(status, color = if (consultant.optString("public_status") == "UNAVAILABLE") Red else Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Text(verificationLabel, color = if (verificationStatus == "VERIFIED") Color(0xFF16804A) else Red, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                     val region = consultant.optString("region")
