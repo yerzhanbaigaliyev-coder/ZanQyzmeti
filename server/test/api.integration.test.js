@@ -73,6 +73,17 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(publicCard.office_address, 'г. Астана, пр. Мәңгілік Ел, 10');
   assert.equal(publicCard.service_id_number, 'TEST-ID-2026');
   assert.equal(publicCard.public_status, 'BUSY');
+  assert.equal(publicCard.verification_status, 'PENDING');
+
+  const pendingSlotStart = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const pendingSlotEnd = new Date(pendingSlotStart.getTime() + 60 * 60 * 1000);
+  const blockedBeforeChamberReview = await api('/api/consultants/me/availability', 'POST', {
+    startsAt: pendingSlotStart.toISOString(),
+    endsAt: pendingSlotEnd.toISOString(),
+    serviceFormat: 'ONLINE'
+  }, consultantToken);
+  assert.equal(blockedBeforeChamberReview.status, 403);
+  assert.equal(blockedBeforeChamberReview.body.error, 'CONSULTANT_NOT_VERIFIED');
 
   const ownProfile = await api('/api/auth/me', 'GET', undefined, consultantToken);
   assert.equal(ownProfile.status, 200);
@@ -144,6 +155,10 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   }, chamberToken);
   assert.equal(verified.status, 200);
   assert.equal(verified.body.profile.verification_status, 'VERIFIED');
+
+  const verifiedDirectory = await api('/api/consultants');
+  assert.equal(verifiedDirectory.status, 200);
+  assert.equal(verifiedDirectory.body.consultants.find((item) => item.id === consultantId).verification_status, 'VERIFIED');
 
   const forbiddenAdminVerification = await api('/api/admin/consultants/' + consultantId + '/verify', 'POST', {
     status: 'REJECTED',
