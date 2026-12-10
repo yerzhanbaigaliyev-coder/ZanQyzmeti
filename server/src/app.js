@@ -138,7 +138,7 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, u.phone, u.avatar_url, cp.region, cp.experience_years, cp.specialties, cp.bio,
-            cp.registration_number, cp.membership_status, cp.office_address, cp.service_id_number, cp.public_status,
+            cp.registration_number, cp.membership_status, cp.verification_status, cp.office_address, cp.service_id_number, cp.public_status,
             cp.membership_accepted_at, cp.membership_certificate_document_id, c.name AS chamber_name,
             COALESCE(rv.review_count,0)::int AS review_count,
             COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating
@@ -215,11 +215,12 @@ app.post('/api/profile/documents', requireAuth, asyncRoute(async (req,res) => {
   for (const doc of docs) {
     if (!doc || typeof doc.name !== 'string' || typeof doc.mimeType !== 'string' || typeof doc.base64 !== 'string') return res.status(400).json({error:'INVALID_DOCUMENT'});
     const saved=await saveProfileDocument({ownerType,ownerId,...doc});
+    const visibility = ownerType === 'CLIENT' ? 'PRIVATE' : 'PUBLIC';
     const row=await pool.query(
-      `INSERT INTO profile_documents(owner_type,owner_id,uploaded_by,document_name,mime_type,storage_path,size_bytes)
-       VALUES($1,$2,$3,$4,$5,$6,$7)
+      `INSERT INTO profile_documents(owner_type,owner_id,uploaded_by,document_name,mime_type,storage_path,size_bytes,visibility)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8)
        RETURNING id,document_name,mime_type,size_bytes,visibility,created_at`,
-      [ownerType,ownerId,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes]
+      [ownerType,ownerId,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes,visibility]
     );
     savedDocs.push(row.rows[0]);
   }
@@ -358,14 +359,26 @@ app.delete('/api/profile/avatar', requireAuth, asyncRoute(async (req,res) => {
 }));
 
 app.get('/api/profile-documents/:id/url', requireAuth, asyncRoute(async (req,res) => {
-  const result=await pool.query("SELECT storage_path FROM profile_documents WHERE id=$1 AND visibility='PUBLIC'",[req.params.id]);
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
+  const result=await pool.query(
+    `SELECT storage_path FROM profile_documents
+     WHERE id=$1 AND (visibility='PUBLIC' OR (owner_type=$2 AND owner_id=$3))`,
+    [req.params.id,ownerType,ownerId]
+  );
   if(!result.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND'});
   const url=await createDocumentSignedUrl(result.rows[0].storage_path,300);
   res.json({url,expiresIn:300});
 }));
 
 app.get('/api/profile-documents/:id/open', requireAuth, asyncRoute(async (req,res) => {
-  const result=await pool.query('SELECT storage_path FROM profile_documents WHERE id=$1 AND visibility=\'PUBLIC\'',[req.params.id]);
+  const ownerType=req.user.role==='CHAMBER'?'CHAMBER':req.user.role;
+  const ownerId=ownerType==='CHAMBER'?req.user.chamber_id:req.user.id;
+  const result=await pool.query(
+    `SELECT storage_path FROM profile_documents
+     WHERE id=$1 AND (visibility='PUBLIC' OR (owner_type=$2 AND owner_id=$3))`,
+    [req.params.id,ownerType,ownerId]
+  );
   if(!result.rows[0]) return res.status(404).json({error:'DOCUMENT_NOT_FOUND'});
   const signed=await createDocumentSignedUrl(result.rows[0].storage_path,300);
   res.redirect(302,signed);
@@ -945,7 +958,7 @@ app.get('/api/requests/:id', requireAuth, asyncRoute(async (req, res) => {
   res.json({ request: item });
 }));
 
-app.post('/api/requests/:id/proposals', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req, res) => {
+app.post('/api/requests/:id/proposals', requireAuth, requireVerifiedConsultant, asyncRoute(async (req, res) => {
   const data = proposalSchema.parse(req.body);
   const request = await pool.query('SELECT id, status FROM service_requests WHERE id = $1', [req.params.id]);
   if (!request.rows[0]) return res.status(404).json({ error: 'NOT_FOUND', message: 'Заявка не найдена.' });
@@ -1767,7 +1780,7 @@ app.get('/api/consultants/match', requireAuth, asyncRoute(async (req,res) => {
   res.json({consultants:result.rows,criteria:{category,region,format}});
 }));
 
-app.post('/api/consultants/me/availability', requireAuth, requireRole('CONSULTANT'), asyncRoute(async (req,res) => {
+app.post('/api/consultants/me/availability', requireAuth, requireVerifiedConsultant, asyncRoute(async (req,res) => {
   const start=new Date(req.body?.startsAt), end=new Date(req.body?.endsAt), format=String(req.body?.serviceFormat||'ONLINE').toUpperCase();
   const location=typeof req.body?.location==='string'?req.body.location.trim().slice(0,300):null;
   if(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||start<=new Date()||end<=start||end-start>4*60*60*1000||!['ONLINE','OFFLINE'].includes(format))
@@ -1779,8 +1792,13 @@ app.post('/api/consultants/me/availability', requireAuth, requireRole('CONSULTAN
 }));
 
 app.get('/api/consultants/:id/availability', requireAuth, asyncRoute(async (req,res) => {
-  const result=await pool.query(`SELECT id,consultant_id,starts_at,ends_at,service_format,location FROM consultation_slots
-    WHERE consultant_id=$1 AND status='OPEN' AND starts_at>NOW() ORDER BY starts_at LIMIT 100`,[req.params.id]);
+  const result=await pool.query(`SELECT s.id,s.consultant_id,s.starts_at,s.ends_at,s.service_format,s.location
+    FROM consultation_slots s
+    JOIN consultant_profiles cp ON cp.user_id=s.consultant_id AND cp.verification_status='VERIFIED'
+    JOIN users u ON u.id=s.consultant_id AND u.status='ACTIVE'
+    WHERE s.consultant_id=$1 AND s.status='OPEN' AND s.starts_at>NOW()
+      AND cp.public_status <> 'UNAVAILABLE'
+    ORDER BY s.starts_at LIMIT 100`,[req.params.id]);
   res.json({slots:result.rows});
 }));
 
