@@ -307,7 +307,7 @@ private fun JSONObject.money(field: String): String {
 }
 
 @Composable
-fun ZanQyzmetiApp() {
+fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var user by remember { mutableStateOf<JSONObject?>(null) }
     var tab by remember(initialTab) { mutableStateOf(initialTab) }
     var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
