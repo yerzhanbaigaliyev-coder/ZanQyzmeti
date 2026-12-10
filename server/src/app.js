@@ -326,6 +326,35 @@ app.post('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,re
   res.status(201).json({message:saved.rows[0]});
 }));
 
+
+app.get('/api/messages/unread-count', requireAuth, asyncRoute(async (req,res) => {
+  const result = await pool.query(
+    \`SELECT
+       (SELECT COUNT(*) FROM direct_messages dm
+        WHERE dm.recipient_id=$1 AND dm.read_at IS NULL)::int AS direct_messages_count,
+       (SELECT COUNT(*) FROM service_messages sm
+        JOIN service_requests sr ON sr.id=sm.request_id
+        WHERE (sr.client_id=$1 OR sr.assigned_consultant_id=$1)
+          AND sm.sender_id<>$1
+          AND NOT EXISTS (SELECT 1 FROM service_message_reads mr WHERE mr.message_id=sm.id AND mr.user_id=$1)
+       )::int AS service_messages_count,
+       (SELECT COUNT(*) FROM complaint_messages cm
+        JOIN complaints co ON co.id=cm.complaint_id
+        WHERE cm.sender_id<>$1 AND co.status<>'NEW'
+          AND (co.client_id=$1 OR co.respondent_consultant_id=$1 OR EXISTS (
+            SELECT 1 FROM users cu WHERE cu.id=$1 AND cu.role='CHAMBER' AND cu.chamber_id=co.chamber_id
+          ))
+          AND NOT EXISTS (SELECT 1 FROM complaint_message_reads cr WHERE cr.message_id=cm.id AND cr.user_id=$1)
+       )::int AS complaint_messages_count\`,
+    [req.user.id]
+  );
+  const counts = result.rows[0] || {};
+  const direct = Number(counts.direct_messages_count || 0);
+  const service = Number(counts.service_messages_count || 0);
+  const complaints = Number(counts.complaint_messages_count || 0);
+  res.json({direct_messages_count:direct,service_messages_count:service,complaint_messages_count:complaints,total:direct+service+complaints});
+}));
+
 app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE'), asyncRoute(async (req, res) => {
   const data = profileSchema.parse(req.body);
   const result = await pool.query(
@@ -1392,6 +1421,12 @@ app.get('/api/complaints/:id/messages', requireAuth, asyncRoute(async (req,res) 
     return res.status(403).json({error:'COMPLAINT_CHAT_FORBIDDEN',message:'Нет доступа к переписке по этой жалобе.'});
   if (access.complaint.status === 'NEW')
     return res.status(409).json({error:'COMPLAINT_NOT_ACCEPTED',message:'Чат откроется после принятия жалобы палатой.'});
+  await pool.query(
+    `INSERT INTO complaint_message_reads(message_id,user_id)
+     SELECT m.id,$2 FROM complaint_messages m WHERE m.complaint_id=$1 AND m.sender_id<>$2
+     ON CONFLICT(message_id,user_id) DO NOTHING`,
+    [req.params.id,req.user.id]
+  );
   const result = await pool.query(
     'SELECT m.id,m.sender_id,m.body,m.created_at,u.full_name AS sender_name,u.role AS sender_role FROM complaint_messages m JOIN users u ON u.id=m.sender_id WHERE m.complaint_id=$1 ORDER BY m.created_at ASC LIMIT 500',
     [req.params.id]
