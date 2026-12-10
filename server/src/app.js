@@ -124,10 +124,11 @@ app.post('/api/auth/login', authLimiter, asyncRoute(async (req, res) => {
 app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, u.phone, u.role, u.status, u.chamber_id, u.avatar_url,
-            cp.verification_status, cp.verification_note, cp.membership_status, cp.chamber_id AS consultant_chamber_id, cp.registration_number, cp.region,
+            cp.verification_status, cp.verification_note, cp.membership_status, cp.chamber_id AS consultant_chamber_id, c.name AS consultant_chamber_name, cp.registration_number, cp.region,
             cp.experience_years, cp.specialties, cp.bio, cp.office_address, cp.service_id_number, cp.public_status,
             cp.membership_accepted_at, cp.membership_certificate_document_id
      FROM users u LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
+     LEFT JOIN chambers c ON c.id = cp.chamber_id
      WHERE u.id = $1`,
     [req.user.id]
   );
@@ -674,6 +675,59 @@ app.get('/api/chamber/memberships', requireAuth, requireRole('CHAMBER'), asyncRo
   );
   res.json({ memberships: result.rows });
 }));
+
+/* Consultant verification is handled by the chamber selected by the consultant. */
+app.get('/api/chamber/consultants/verification', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const result = await pool.query(
+    `SELECT u.id, u.full_name, u.phone, cp.registration_number, cp.region,
+            cp.experience_years, cp.specialties, cp.bio, cp.office_address,
+            cp.service_id_number, cp.verification_status, cp.verification_note,
+            cp.membership_status, cp.membership_accepted_at
+     FROM consultant_profiles cp
+     JOIN users u ON u.id = cp.user_id
+     WHERE cp.chamber_id = $1 AND u.role = 'CONSULTANT' AND u.status = 'ACTIVE'
+       AND cp.verification_status = 'PENDING'
+     ORDER BY u.created_at ASC LIMIT 500`,
+    [req.user.chamber_id]
+  );
+  res.json({ consultants: result.rows });
+}));
+
+app.patch('/api/chamber/consultants/:id/verification', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
+  const status = req.body?.status;
+  if (!['VERIFIED', 'REJECTED', 'PENDING'].includes(status)) {
+    return res.status(400).json({ error: 'INVALID_STATUS', message: 'Выберите подтверждение, отказ или возврат на доработку.' });
+  }
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 2000) : '';
+  if (status === 'REJECTED' && note.length < 5) {
+    return res.status(400).json({ error: 'REJECTION_NOTE_REQUIRED', message: 'При отказе укажите причину не менее чем в 5 символов.' });
+  }
+  const result = await pool.query(
+    `UPDATE consultant_profiles
+     SET verification_status = $3, verification_note = NULLIF($4, ''),
+         verified_at = CASE WHEN $3 = 'VERIFIED' THEN NOW() ELSE NULL END,
+         updated_at = NOW()
+     WHERE user_id = $1 AND chamber_id = $2
+     RETURNING user_id, verification_status, verification_note, verified_at`,
+    [req.params.id, req.user.chamber_id, status, note]
+  );
+  if (!result.rows[0]) return res.status(404).json({ error: 'CONSULTANT_NOT_IN_CHAMBER', message: 'Этот консультант не зарегистрирован в вашей палате.' });
+  const message = status === 'VERIFIED'
+    ? 'Палата подтвердила ваш профессиональный профиль.'
+    : status === 'REJECTED'
+      ? 'Палата отклонила проверку профиля. Ознакомьтесь с причиной в профиле.'
+      : 'Палата вернула профиль на доработку.';
+  await pool.query(
+    `INSERT INTO app_notifications(user_id, type, title, body, entity_type, entity_id)
+     VALUES($1, 'CONSULTANT_VERIFICATION_UPDATED', 'Решение палаты по профилю', $2, 'CONSULTANT', $1)`,
+    [req.params.id, message + (note ? ' Комментарий: ' + note : '')]
+  );
+  await audit(req.user.id, 'CONSULTANT_VERIFICATION_CHANGED_BY_CHAMBER', 'CONSULTANT', req.params.id, { status });
+  res.json({ profile: result.rows[0], message: status === 'VERIFIED' ? 'Профиль консультанта подтверждён палатой.' : status === 'REJECTED' ? 'Профиль отклонён. Причина направлена консультанту.' : 'Профиль возвращён на доработку.' });
+}));
+
 
 app.get('/api/chamber/consultants', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
   if (!req.user.chamber_id) return res.status(403).json({ error: 'CHAMBER_NOT_LINKED' });
@@ -1663,21 +1717,7 @@ app.get('/api/admin/chambers/all', requireAuth, requireRole('ADMIN'), asyncRoute
   res.json({ chambers: result.rows });
 }));
 
-app.get('/api/admin/consultants', requireAuth, requireRole('ADMIN'), asyncRoute(async (req, res) => {
-  const status = ['PENDING', 'VERIFIED', 'REJECTED'].includes(req.query.status) ? req.query.status : null;
-  const result = await pool.query(
-    `SELECT u.id, u.full_name, u.phone, cp.registration_number, cp.region,
-            cp.experience_years, cp.specialties, cp.bio, cp.verification_status,
-            cp.chamber_id, c.name AS chamber_name
-     FROM consultant_profiles cp
-     JOIN users u ON u.id = cp.user_id
-     LEFT JOIN chambers c ON c.id = cp.chamber_id
-     WHERE ($1::text IS NULL OR cp.verification_status = $1)
-     ORDER BY u.created_at DESC LIMIT 500`,
-    [status]
-  );
-  res.json({ consultants: result.rows });
-}));
+
 
 app.post('/api/admin/chambers', requireAuth, requireRole('ADMIN'), asyncRoute(async (req, res) => {
   const data = chamberSchema.parse(req.body);
@@ -1706,51 +1746,9 @@ app.post('/api/admin/chambers/:id/verify', requireAuth, requireRole('ADMIN'), as
   res.json({ chamber: result.rows[0] });
 }));
 
-app.post('/api/admin/consultants/:id/verify', requireAuth, requireRole('ADMIN'), asyncRoute(async (req, res) => {
-  const status = req.body?.status;
-  if (!['VERIFIED', 'REJECTED', 'PENDING'].includes(status)) {
-    return res.status(400).json({ error: 'INVALID_STATUS', message: 'Укажите VERIFIED, REJECTED или PENDING.' });
-  }
-  const profile = await pool.query(
-    `SELECT cp.user_id, cp.chamber_id FROM consultant_profiles cp
-     JOIN chambers c ON c.id = cp.chamber_id
-     WHERE cp.user_id = $1 AND c.status = 'ACTIVE' AND c.registry_verified = TRUE`,
-    [req.params.id]
-  );
-  if (status === 'VERIFIED' && !profile.rows[0]) {
-    return res.status(409).json({ error: 'CHAMBER_REQUIRED', message: 'Сначала привяжите консультанта к проверенной палате.' });
-  }
-  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 2000) : null;
-  const result = await pool.query(
-    `UPDATE consultant_profiles SET verification_status = $2::varchar(20), verification_note = $3,
-       verified_at = CASE WHEN $2::varchar(20) = 'VERIFIED'::varchar THEN NOW() ELSE NULL END, updated_at = NOW()
-     WHERE user_id = $1 RETURNING user_id, verification_status, verification_note, verified_at`,
-    [req.params.id, status, note]
-  );
-  if (!result.rows[0]) return res.status(404).json({ error: 'NOT_FOUND', message: 'Профиль консультанта не найден.' });
-  await audit(req.user.id, 'CONSULTANT_VERIFICATION_CHANGED', 'CONSULTANT', req.params.id, { status });
-  res.json({ profile: result.rows[0] });
-}));
 
-app.put('/api/admin/consultants/:id/chamber', requireAuth, requireRole('ADMIN'), asyncRoute(async (req, res) => {
-  const chamberId = req.body?.chamberId;
-  if (typeof chamberId !== 'string') return res.status(400).json({ error: 'CHAMBER_REQUIRED' });
-  const chamber = await pool.query(
-    "SELECT id FROM chambers WHERE id = $1 AND status <> 'INACTIVE'",
-    [chamberId]
-  );
-  if (!chamber.rows[0]) return res.status(400).json({ error: 'CHAMBER_NOT_FOUND', message: 'Палата не найдена или неактивна.' });
-  const result = await pool.query(
-    `UPDATE consultant_profiles SET chamber_id = $2, verification_status = 'PENDING',
-       verified_at = NULL, updated_at = NOW()
-     WHERE user_id = $1 RETURNING user_id, chamber_id, verification_status`,
-    [req.params.id, chamberId]
-  );
-  if (!result.rows[0]) return res.status(404).json({ error: 'NOT_FOUND', message: 'Профиль консультанта не найден.' });
-  await pool.query('UPDATE users SET chamber_id = $2 WHERE id = $1', [req.params.id, chamberId]);
-  await audit(req.user.id, 'CONSULTANT_CHAMBER_ASSIGNED', 'CONSULTANT', req.params.id, { chamberId });
-  res.json({ profile: result.rows[0] });
-}));
+
+
 
 /* Smart matching, appointments, case timeline and legal knowledge. */
 app.get('/api/consultants/match', requireAuth, asyncRoute(async (req,res) => {
