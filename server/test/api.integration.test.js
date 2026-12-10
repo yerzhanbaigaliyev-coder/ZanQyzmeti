@@ -206,19 +206,18 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(assistant.body.category, 'Трудовое право');
   assert.ok(assistant.body.disclaimer.includes('не искусственный интеллект'));
 
-  const savedOpenAiKey = config.openAiApiKey;
-  config.openAiApiKey = '';
-  const beforeAi = await api('/api/assistant/conversations', 'GET', undefined, clientToken);
-  assert.equal(beforeAi.status, 200);
-  const unavailableAi = await api('/api/assistant/chat', 'POST', {
+  const beforeHelper = await api('/api/assistant/conversations', 'GET', undefined, clientToken);
+  assert.equal(beforeHelper.status, 200);
+  const helperReply = await api('/api/assistant/chat', 'POST', {
     message: 'Объясните, какие документы нужны для подготовки гражданского иска.'
   }, clientToken);
-  assert.equal(unavailableAi.status, 503);
-  assert.ok(unavailableAi.body.message.includes('OPENAI_API_KEY'));
-  const afterAi = await api('/api/assistant/conversations', 'GET', undefined, clientToken);
-  assert.equal(afterAi.body.conversations.length, beforeAi.body.conversations.length,
-    'failed AI setup must not leave an empty conversation');
-  config.openAiApiKey = savedOpenAiKey;
+  assert.equal(helperReply.status, 200);
+  assert.equal(helperReply.body.assistantMessage.model, 'FREE_HELPER');
+  assert.ok(helperReply.body.assistantMessage.content.includes('Бесплатный помощник'));
+  assert.ok(helperReply.body.disclaimer.includes('Бесплатный помощник'));
+  const afterHelper = await api('/api/assistant/conversations', 'GET', undefined, clientToken);
+  assert.equal(afterHelper.body.conversations.length, beforeHelper.body.conversations.length + 1,
+    'free helper must work without any external AI API key');
 
   const savedMerchantId = config.freedomPayMerchantId;
   const savedPaymentSecret = config.freedomPaySecretKey;
