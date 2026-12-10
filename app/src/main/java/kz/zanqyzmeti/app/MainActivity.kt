@@ -1,6 +1,9 @@
 package kz.zanqyzmeti.app
 
 import android.os.Bundle
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.graphics.BitmapFactory
 import android.content.Intent
 import android.net.Uri
@@ -52,6 +55,9 @@ import java.util.TimeZone
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.messaging.FirebaseMessaging
 
 private val Navy = Color(0xFF0D2B5B)
 private val Blue = Color(0xFF1769C2)
@@ -78,7 +84,32 @@ private fun isoDate(daysAhead: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        initializeFirebaseMessaging()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7401)
+        }
         setContent { ZanQyzmetiApp() }
+    }
+
+    private fun initializeFirebaseMessaging() {
+        val configured = BuildConfig.FIREBASE_API_KEY.isNotBlank() &&
+            BuildConfig.FIREBASE_APPLICATION_ID.isNotBlank() &&
+            BuildConfig.FIREBASE_PROJECT_ID.isNotBlank() &&
+            BuildConfig.FIREBASE_SENDER_ID.isNotBlank()
+        if (!configured || FirebaseApp.getApps(this).isNotEmpty()) return
+        try {
+            val options = FirebaseOptions.Builder()
+                .setApiKey(BuildConfig.FIREBASE_API_KEY)
+                .setApplicationId(BuildConfig.FIREBASE_APPLICATION_ID)
+                .setProjectId(BuildConfig.FIREBASE_PROJECT_ID)
+                .setGcmSenderId(BuildConfig.FIREBASE_SENDER_ID)
+                .build()
+            FirebaseApp.initializeApp(this, options)
+        } catch (error: Exception) {
+            android.util.Log.e("ZanQyzmeti", "Firebase initialization skipped", error)
+        }
     }
 }
 
@@ -86,8 +117,18 @@ class MainActivity : ComponentActivity() {
  * Small HTTP client for the first MVP. Tokens are deliberately kept in memory,
  * not in plain-text preferences. The user signs in again after restarting the app.
  */
-private object ApiClient {
+internal object ApiClient {
     @Volatile var token: String? = null
+    fun registerPushToken(deviceToken: String) {
+        if (deviceToken.isBlank() || token.isNullOrBlank()) return
+        call(
+            "POST",
+            "/api/push-tokens",
+            JSONObject().put("token", deviceToken).put("platform", "ANDROID"),
+            onSuccess = {},
+            onError = {}
+        )
+    }
     private val executor = Executors.newFixedThreadPool(3)
     private val mainHandler = Handler(Looper.getMainLooper())
 
