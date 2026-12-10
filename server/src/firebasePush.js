@@ -74,6 +74,7 @@ export async function processPushQueue() {
      WHERE id IN (
        SELECT id FROM app_notifications
        WHERE push_sent_at IS NULL AND push_attempts < 5
+         AND EXISTS (SELECT 1 FROM push_tokens pt WHERE pt.user_id = app_notifications.user_id)
        ORDER BY created_at ASC
        LIMIT 40
        FOR UPDATE SKIP LOCKED
@@ -83,15 +84,22 @@ export async function processPushQueue() {
 
   for (const item of claimed.rows) {
     try {
-      await sendPushToUser(item.user_id, item.title, item.body, {
+      const outcome = await sendPushToUser(item.user_id, item.title, item.body, {
         notificationId: item.id,
         entityType: item.entity_type || '',
         entityId: item.entity_id || ''
       });
-      await pool.query(
-        'UPDATE app_notifications SET push_sent_at=NOW(),push_last_error=NULL WHERE id=$1',
-        [item.id]
-      );
+      if (outcome.sent > 0) {
+        await pool.query(
+          'UPDATE app_notifications SET push_sent_at=NOW(),push_last_error=NULL WHERE id=$1',
+          [item.id]
+        );
+      } else {
+        await pool.query(
+          "UPDATE app_notifications SET push_attempts=GREATEST(push_attempts-1,0),push_last_error='No active FCM device tokens' WHERE id=$1",
+          [item.id]
+        );
+      }
     } catch (error) {
       await pool.query(
         'UPDATE app_notifications SET push_last_error=$2 WHERE id=$1',
