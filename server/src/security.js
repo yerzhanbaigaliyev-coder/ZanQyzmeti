@@ -47,5 +47,19 @@ export async function requireVerifiedConsultant(req, res, next) {
   if (req.user?.role !== 'CONSULTANT') {
     return res.status(403).json({ error: 'CONSULTANT_ONLY', message: 'Действие доступно консультантам.' });
   }
-  return next();
+  try {
+    const result = await pool.query(
+      "SELECT verification_status FROM consultant_profiles WHERE user_id = $1",
+      [req.user.id]
+    );
+    if (result.rows[0]?.verification_status !== 'VERIFIED') {
+      return res.status(403).json({
+        error: 'CONSULTANT_NOT_VERIFIED',
+        message: 'Палата должна подтвердить ваш профессиональный профиль. До подтверждения отправка предложений и публикация времени консультаций недоступны.'
+      });
+    }
+    return next();
+  } catch (error) {
+    return next(error);
+  }
 }
