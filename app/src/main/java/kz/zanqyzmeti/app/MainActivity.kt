@@ -2641,11 +2641,11 @@ private fun ChambersScreen(
                     LazyColumn(state = chamberChatListState, modifier = Modifier.weight(1f).heightIn(min = 80.dp, max = 250.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(chamberChatMessages, key = { it.optString("id") }) { message ->
                             val own = message.optString("sender_id") == user.optString("id")
-                            Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(9.dp)).padding(9.dp)) {
-                                Text(if (own) "Вы" else message.optString("sender_name"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(message.optString("body"), fontSize = 13.sp)
-                                Text(formatTimestamp(message.optString("created_at")), color = Color.Gray, fontSize = 9.sp)
-                            }
+                            WhatsAppMessageBubble(
+                                message = message,
+                                own = own,
+                                senderLabel = if (own) "" else message.optString("sender_name", "Участник")
+                            )
                         }
                     }
                     OutlinedTextField(chamberChatDraft, { chamberChatDraft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
@@ -3609,20 +3609,15 @@ private fun ComplaintChatDialog(
                         val own = message.optString("sender_id") == user.optString("id")
                         val roleName = when (message.optString("sender_role")) {
                             "CLIENT" -> "Заявитель"
-                            "CONSULTANT" -> "Юридический консультант"
+                            "CONSULTANT", "ADVOCATE" -> "Юридический консультант"
                             "CHAMBER" -> "Представитель палаты"
                             else -> message.optString("sender_name", "Участник")
                         }
-                        Column(
-                            Modifier.fillMaxWidth(if (own) .84f else .92f)
-                                .align(if (own) Alignment.End else Alignment.Start)
-                                .background(if (own) Color(0xFFDCEBFF) else Color(0xFFF1F4F9), RoundedCornerShape(16.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                        ) {
-                            Text(if (own) "Вы" else roleName+" · "+message.optString("sender_name"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
-                            Text(message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
-                        }
+                        WhatsAppMessageBubble(
+                            message = message,
+                            own = own,
+                            senderLabel = roleName + " · " + message.optString("sender_name")
+                        )
                     }
                 }
                 OutlinedTextField(value = draft, onValueChange = { draft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
@@ -3687,14 +3682,19 @@ private fun ChatDialog(
                 LazyColumn(state = messageListState, modifier = Modifier.weight(1f).heightIn(min = 80.dp, max = 240.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(messages, key = { it.optString("id") }) { message ->
                         val own = message.optString("sender_id") == user.optString("id")
-                        Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
-                            Text(if (own) "Вы" else message.optString("sender_name", "Участник"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
-                            Text("Время отправки: " + formatTimestamp(message.optString("created_at")), color = Color.Gray, fontSize = 9.sp)
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            WhatsAppMessageBubble(
+                                message = message,
+                                own = own,
+                                senderLabel = if (own) "" else message.optString("sender_name", "Участник")
+                            )
                             if (message.optString("attachment_url").startsWith("https://")) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = if (own) Arrangement.End else Arrangement.Start
+                                ) {
                                     TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(message.optString("attachment_url")))) }) {
-                                        Text("Открыть файл: "+message.optString("attachment_name"))
+                                        Text("Открыть файл: " + message.optString("attachment_name"))
                                     }
                                     if (own) TextButton(onClick = { onDeleteAttachment(message.optString("attachment_id")) }) { Text("Удалить", color = Red) }
                                 }
