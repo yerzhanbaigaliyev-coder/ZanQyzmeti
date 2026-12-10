@@ -784,15 +784,15 @@ fun ZanQyzmetiApp() {
 @Composable
 private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
     val entries = buildList {
-        add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Campaign))
+        add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
         add(Triple("Палаты юридических консультантов", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
         if (role in listOf("CLIENT", "CONSULTANT")) {
-            add(Triple("Юридические консультации", "Запись на встречу и управление расписанием", Icons.Default.MenuBook))
+            add(Triple("Юридические консультации", "Запись на встречу и управление расписанием", Icons.Default.Gavel))
         }
-        add(Triple("Помощник AI", "Предварительно определить правовую тему и список документов", Icons.Default.SupportAgent))
-        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.CardGiftcard))
-        add(Triple("О приложении", "Возможности платформы «Заң Қызметі»", Icons.Default.Info))
-        add(Triple("Поддержка", "Помощь по работе с платформой", Icons.Default.HeadsetMic))
+        add(Triple("Помощник AI", "Предварительно определить правовую тему и список документов", Icons.Default.Person))
+        add(Triple("База знаний", "Справочные материалы и правовые статьи", Icons.Default.Home))
+        add(Triple("О приложении", "Возможности платформы «Заң Қызметі»", Icons.Default.Assignment))
+        add(Triple("Поддержка", "Помощь по работе с платформой", Icons.Default.Refresh))
     }
     Column(Modifier.fillMaxSize().background(Pale).padding(horizontal = 16.dp, vertical = 12.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
@@ -802,7 +802,7 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
                     Text("Ещё", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Все дополнительные сервисы в одном месте", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
                 }
-                Icon(Icons.Default.Apps, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+                Icon(Icons.Default.Gavel, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -2766,7 +2766,12 @@ private fun ComplaintChatDialog(
                             "CHAMBER" -> "Представитель палаты"
                             else -> message.optString("sender_name", "Участник")
                         }
-                        Column(Modifier.fillMaxWidth().background(if (own) Color(0xFFE6F1FB) else Pale, RoundedCornerShape(10.dp)).padding(9.dp)) {
+                        Column(
+                            Modifier.fillMaxWidth(if (own) .84f else .92f)
+                                .align(if (own) Alignment.End else Alignment.Start)
+                                .background(if (own) Color(0xFFDCEBFF) else Color(0xFFF1F4F9), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
                             Text(if (own) "Вы" else roleName+" · "+message.optString("sender_name"), color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             Text(message.optString("body"), color = Color.DarkGray, fontSize = 13.sp)
                             Text(message.optString("created_at"), color = Color.Gray, fontSize = 9.sp)
@@ -2814,7 +2819,15 @@ private fun ChatDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Чат по заказу") },
+        shape = RoundedCornerShape(24.dp),
+        containerColor = Color.White,
+        tonalElevation = 8.dp,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("Переписка", color = Navy, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Заң Қызметі · чат по заказу", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(request.optString("title"), color = Navy, fontWeight = FontWeight.Bold)
@@ -2840,10 +2853,17 @@ private fun ChatDialog(
                         }
                     }
                 }
-                OutlinedTextField(value = draft, onValueChange = { draft = it }, label = { Text("Сообщение") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
-                OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("＋ Прикрепить файл или фото")
-                }
+                OutlinedTextField(
+                    value = draft, onValueChange = { draft = it },
+                    label = { Text("Написать сообщение…") },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp), maxLines = 3,
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Blue, focusedLabelColor = Blue)
+                )
+                OutlinedButton(
+                    onClick = { attachmentPicker.launch(arrayOf("application/pdf","image/jpeg","image/png")) },
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)
+                ) { Text("＋ Прикрепить документ или фото") }
             }
         },
         confirmButton = {
