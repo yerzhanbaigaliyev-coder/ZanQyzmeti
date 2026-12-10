@@ -92,6 +92,35 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(publicCard.public_status, 'BUSY');
   assert.equal(publicCard.verification_status, 'PENDING');
 
+  // A client can start a private conversation from the professional directory.
+  const openedDirectChat = await api('/api/direct-chats', 'POST', { consultantId }, clientToken);
+  assert.equal(openedDirectChat.status, 201);
+  const directChatId = openedDirectChat.body.conversation.id;
+  assert.equal(openedDirectChat.body.conversation.other_user_id, consultantId);
+
+  const sentDirectMessage = await api('/api/direct-chats/' + directChatId + '/messages', 'POST', {
+    body: 'Здравствуйте, хочу уточнить условия консультации.'
+  }, clientToken);
+  assert.equal(sentDirectMessage.status, 201);
+  assert.equal(sentDirectMessage.body.message.sender_id, clientId);
+
+  const unreadBeforeOpen = await api('/api/messages/unread-count', 'GET', undefined, consultantToken);
+  assert.equal(unreadBeforeOpen.status, 200);
+  assert.equal(unreadBeforeOpen.body.direct_messages_count, 1);
+
+  const consultantInbox = await api('/api/direct-chats', 'GET', undefined, consultantToken);
+  assert.equal(consultantInbox.status, 200);
+  assert.ok(consultantInbox.body.conversations.some((item) => item.id === directChatId && item.unread_count === 1));
+
+  const consultantReadMessages = await api('/api/direct-chats/' + directChatId + '/messages', 'GET', undefined, consultantToken);
+  assert.equal(consultantReadMessages.status, 200);
+  assert.equal(consultantReadMessages.body.messages.length, 1);
+  assert.ok(consultantReadMessages.body.messages[0].read_at, 'opening a conversation marks incoming messages as read');
+
+  const unreadAfterOpen = await api('/api/messages/unread-count', 'GET', undefined, consultantToken);
+  assert.equal(unreadAfterOpen.status, 200);
+  assert.equal(unreadAfterOpen.body.direct_messages_count, 0);
+
   const pendingSlotStart = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const pendingSlotEnd = new Date(pendingSlotStart.getTime() + 60 * 60 * 1000);
   const blockedBeforeChamberReview = await api('/api/consultants/me/availability', 'POST', {
