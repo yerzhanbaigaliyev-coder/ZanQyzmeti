@@ -121,8 +121,8 @@ private fun pickerDateDisplay(value: String): String = try {
     val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         isLenient = false
         timeZone = TimeZone.getTimeZone("UTC")
-    }.parse(value.take(10)) ?: return ""
-    SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply {
+    }.parse(value.take(10))
+    if (date == null) "" else SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }.format(date)
 } catch (_: Exception) { "" }
