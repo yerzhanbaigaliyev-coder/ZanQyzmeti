@@ -1373,6 +1373,7 @@ private fun AuthScreen(
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var passwordConfirmation by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("CLIENT") }
     var chamberName by remember { mutableStateOf("") }
     var chamberRegion by remember { mutableStateOf("") }
@@ -1440,6 +1441,22 @@ private fun AuthScreen(
                 }
                 OutlinedTextField(phone, { phone = it }, label = { Text("Номер телефона") }, modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
                 OutlinedTextField(password, { password = it }, label = { Text("Пароль (не менее 10 символов)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
+                if (register) {
+                    OutlinedTextField(
+                        passwordConfirmation,
+                        { passwordConfirmation = it },
+                        label = { Text("Повторите пароль") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = passwordConfirmation.isNotEmpty() && passwordConfirmation != password
+                    )
+                    if (passwordConfirmation.isNotEmpty() && passwordConfirmation != password) {
+                        Text("Пароли не совпадают. Проверьте повторный ввод.", color = Red, fontSize = 11.sp)
+                    } else if (passwordConfirmation.isNotEmpty() && passwordConfirmation == password) {
+                        Text("Пароли совпадают.", color = Color(0xFF16804A), fontSize = 11.sp)
+                    }
+                }
                 if (status.isNotBlank()) Text(status, color = Red, fontSize = 12.sp)
                 Button(
                     onClick = {
@@ -1450,6 +1467,7 @@ private fun AuthScreen(
                         )
                     },
                     enabled = !busy && phone.isNotBlank() && password.length >= (if (register) 10 else 1) &&
+                        (!register || passwordConfirmation == password) &&
                         (!register || name.trim().length >= 2) &&
                         (!register || role != "CHAMBER" || (chamberName.trim().length >= 3 && chamberRegion.trim().length >= 2)) &&
                         (!register || role != "ADVOCATE" || advocateLicense.trim().length >= 2) &&
@@ -1458,7 +1476,7 @@ private fun AuthScreen(
                 ) {
                     Text(if (busy) "Подключение к сервису…" else if (register) "Создать аккаунт" else "Войти")
                 }
-                TextButton(onClick = { register = !register }) {
+                TextButton(onClick = { register = !register; passwordConfirmation = "" }) {
                     Text(if (register) "Уже есть аккаунт? Войти" else "Нет аккаунта? Зарегистрироваться")
                 }
                 if (register) {
@@ -2140,11 +2158,11 @@ private fun RequestsScreen(
     deleteConfirmation?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteConfirmation = null },
-            title = { Text("Удалить заявку?") },
-            text = { Text("Заявка будет скрыта из вашего списка. Удаление доступно только до принятия заявки исполнителем.") },
+            title = { Text("Подтвердите удаление заявки") },
+            text = { Text("Вы действительно хотите удалить эту заявку? Она будет скрыта из вашего списка. Это действие доступно только до принятия заявки исполнителем.") },
             confirmButton = {
                 Button(onClick = { onDelete(target); deleteConfirmation = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Удалить") }
+                    colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Да, удалить заявку") }
             },
             dismissButton = { TextButton(onClick = { deleteConfirmation = null }) { Text("Отмена") } }
         )
@@ -2814,13 +2832,13 @@ private fun ChambersScreen(
     leaveMembershipTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { leaveMembershipTarget = null },
-            title = { Text("Выйти из палаты?") },
-            text = { Text("Членство в палате «${target.optString("chamber_name")}» будет прекращено. После этого вы сможете подать заявку в другую палату. История прежнего членства сохранится.") },
+            title = { Text("Подтвердите выход из палаты") },
+            text = { Text("Вы действительно хотите прекратить членство в палате «${target.optString("chamber_name")}»? После подтверждения членство будет прекращено, но история прежнего членства сохранится. Вы сможете подать заявку в другую палату.") },
             confirmButton = {
                 Button(onClick = {
                     onLeaveMembership(target.optString("id"))
                     leaveMembershipTarget = null
-                }) { Text("Подтвердить выход") }
+                }) { Text("Да, выйти из палаты") }
             },
             dismissButton = { TextButton(onClick = { leaveMembershipTarget = null }) { Text("Отмена") } }
         )
@@ -2911,6 +2929,8 @@ private fun ProfileScreen(
     }
     var uploadStatus by remember { mutableStateOf("") }
     var showDeleteAccount by remember { mutableStateOf(false) }
+    var showFinalDeleteConfirmation by remember { mutableStateOf(false) }
+    var showLogoutConfirmation by remember { mutableStateOf(false) }
     var deletePassword by remember { mutableStateOf("") }
     var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -3205,7 +3225,7 @@ private fun ProfileScreen(
             OutlinedButton(onClick = { showDeleteAccount = true }, modifier = Modifier.fillMaxWidth()) { Text("Удалить профиль", color = Red) }
         }
         item {
-            OutlinedButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { showLogoutConfirmation = true }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Logout, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Выйти из аккаунта")
@@ -3218,12 +3238,57 @@ private fun ProfileScreen(
             title = { Text("Удаление профиля") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Профиль будет деактивирован, личные данные обезличены. Договоры и история услуг сохранятся. Для подтверждения введите пароль.")
+                    Text("Профиль будет деактивирован, личные данные обезличены. Договоры и история услуг сохранятся. Для продолжения введите пароль.")
                     OutlinedTextField(deletePassword, { deletePassword = it }, label = { Text("Ваш пароль") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                 }
             },
-            confirmButton = { Button(onClick = { onDeleteAccount(deletePassword); showDeleteAccount = false; deletePassword = "" }, enabled = deletePassword.isNotBlank()) { Text("Подтвердить удаление") } },
+            confirmButton = {
+                Button(
+                    onClick = { showDeleteAccount = false; showFinalDeleteConfirmation = true },
+                    enabled = deletePassword.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Red)
+                ) { Text("Продолжить") }
+            },
             dismissButton = { TextButton(onClick = { showDeleteAccount = false; deletePassword = "" }) { Text("Отмена") } }
+        )
+    }
+    if (showFinalDeleteConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showFinalDeleteConfirmation = false; showDeleteAccount = true },
+            title = { Text("Вы действительно хотите удалить профиль?") },
+            text = { Text("Это действие необратимо: аккаунт будет деактивирован, а личные данные обезличены. Договоры и история услуг сохранятся. Для подтверждения действия потребуется указанный вами пароль.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val password = deletePassword
+                        showFinalDeleteConfirmation = false
+                        deletePassword = ""
+                        onDeleteAccount(password)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Red)
+                ) { Text("Да, удалить профиль") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinalDeleteConfirmation = false; showDeleteAccount = true }) {
+                    Text("Нет, вернуться")
+                }
+            }
+        )
+    }
+    if (showLogoutConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirmation = false },
+            title = { Text("Подтвердите выход из аккаунта") },
+            text = { Text("Вы действительно хотите выйти из профиля «${user.optString("full_name")}»? Для повторной работы потребуется снова войти по номеру телефона и паролю.") },
+            confirmButton = {
+                Button(
+                    onClick = { showLogoutConfirmation = false; onLogout() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Navy)
+                ) { Text("Да, выйти") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirmation = false }) { Text("Остаться в аккаунте") }
+            }
         )
     }
 }
