@@ -132,6 +132,17 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   const unreadAfterOpen = await api('/api/messages/unread-count', 'GET', undefined, consultantToken);
   assert.equal(unreadAfterOpen.status, 200);
   assert.equal(unreadAfterOpen.body.direct_messages_count, 0);
+  const directAttachmentInvalidType = await api('/api/direct-chats/' + directChatId + '/messages/attachment', 'POST', {
+    name: 'readme.txt',
+    mimeType: 'text/plain',
+    base64: 'aGVsbG8='
+  }, clientToken);
+  assert.equal(directAttachmentInvalidType.status, 400);
+  assert.equal(directAttachmentInvalidType.body.error, 'INVALID_ATTACHMENT');
+
+  const directAttachmentUnknownDelete = await api('/api/direct-chat-attachments/not-an-attachment-id', 'DELETE', {}, clientToken);
+  assert.equal(directAttachmentUnknownDelete.status, 404);
+
 
   const pendingSlotStart = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const pendingSlotEnd = new Date(pendingSlotStart.getTime() + 60 * 60 * 1000);
