@@ -127,6 +127,7 @@ private fun pickerDateDisplay(value: String): String = try {
     }.format(date)
 } catch (_: Exception) { "" }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CalendarDateField(
     label: String,
@@ -4036,7 +4037,7 @@ private fun ConsultantDirectoryScreen(
         } else if (selectedCity == null) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 12.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(start = 0.dp, top = 12.dp, end = 0.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 item {
