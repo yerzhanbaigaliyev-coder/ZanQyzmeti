@@ -106,17 +106,25 @@ private val KAZAKHSTAN_CITIES = listOf(
 )
 
 private fun pickerDateMillis(value: String): Long? = try {
-    java.time.LocalDate.parse(value.take(10))
-        .atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        isLenient = false
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.parse(value.take(10))?.time
 } catch (_: Exception) { null }
 
 private fun pickerDateValue(millis: Long): String =
-    java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC)
-        .toLocalDate().toString()
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.format(Date(millis))
 
 private fun pickerDateDisplay(value: String): String = try {
-    java.time.LocalDate.parse(value.take(10))
-        .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale("ru")))
+    val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        isLenient = false
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.parse(value.take(10)) ?: return ""
+    SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.format(date)
 } catch (_: Exception) { "" }
 
 @Composable
@@ -127,7 +135,6 @@ private fun CalendarDateField(
     modifier: Modifier = Modifier
 ) {
     var showPicker by remember { mutableStateOf(false) }
-    val dateState = rememberDatePickerState(initialSelectedDateMillis = pickerDateMillis(value))
     OutlinedTextField(
         value = pickerDateDisplay(value).ifBlank { "Нажмите, чтобы выбрать дату" },
         onValueChange = {},
@@ -140,6 +147,7 @@ private fun CalendarDateField(
         singleLine = true
     )
     if (showPicker) {
+        val dateState = rememberDatePickerState(initialSelectedDateMillis = pickerDateMillis(value))
         DatePickerDialog(
             onDismissRequest = { showPicker = false },
             confirmButton = {
