@@ -248,6 +248,194 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
 }));
 
 
+
+const PROFESSIONAL_RANKING_CATEGORIES = [
+  { id: 'CIVIL', label: 'Гражданские дела' },
+  { id: 'CRIMINAL', label: 'Уголовные дела' },
+  { id: 'ADMINISTRATIVE', label: 'Административные дела' },
+  { id: 'FAMILY', label: 'Семейные дела' },
+  { id: 'LABOR', label: 'Трудовые споры' },
+  { id: 'BUSINESS', label: 'Бизнес и корпоративное право' },
+  { id: 'TAX', label: 'Налоговые вопросы' },
+  { id: 'HOUSING', label: 'Жилищные споры' },
+  { id: 'LAND', label: 'Земельные споры' },
+  { id: 'ENFORCEMENT', label: 'Исполнительное производство' },
+  { id: 'CONSUMER', label: 'Защита прав потребителей' },
+  { id: 'OTHER', label: 'Другие направления' }
+];
+
+app.get('/api/rankings/professionals', requireAuth, asyncRoute(async (req, res) => {
+  const category = String(req.query.category || 'CIVIL').trim().toUpperCase();
+  const categoryMeta = PROFESSIONAL_RANKING_CATEGORIES.find((item) => item.id === category);
+  if (!categoryMeta) {
+    return res.status(400).json({
+      error: 'INVALID_RANKING_CATEGORY',
+      message: 'Выберите одно из доступных направлений права.',
+      categories: PROFESSIONAL_RANKING_CATEGORIES
+    });
+  }
+
+  const result = await pool.query(
+    `WITH classified_requests AS (
+       SELECT r.id AS request_id, r.assigned_consultant_id AS consultant_id,
+              CASE
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(уголов|criminal|қылмыс|кылмыс)' THEN 'CRIMINAL'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(административ|administrative|әкімшілік|акімшілік)' THEN 'ADMINISTRATIVE'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(семейн|семья|family|отбас|отбасы)' THEN 'FAMILY'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(труд|трудов|labor|employment|еңбек|жұмыс)' THEN 'LABOR'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(налог|tax|салық|салык)' THEN 'TAX'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(бизнес|корпоратив|предприним|business|corporate|кәсіпкер|касипкер)' THEN 'BUSINESS'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(жилищ|жиль|аренд|housing|тұрғын|тургын|пәтер)' THEN 'HOUSING'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(земел|land|жер)' THEN 'LAND'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(исполнитель|пристав|взыскан|enforcement|атқар|аткар)' THEN 'ENFORCEMENT'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(потребител|consumer|тұтынушы|тутынушы)' THEN 'CONSUMER'
+                WHEN LOWER(COALESCE(r.category,'')) ~ '(граждан|civil|азамат)' THEN 'CIVIL'
+                ELSE 'OTHER'
+              END AS legal_area
+       FROM service_requests r
+       WHERE r.assigned_consultant_id IS NOT NULL AND r.deleted_at IS NULL
+     ),
+     completed_cases AS (
+       SELECT sa.id AS agreement_id, sa.consultant_id, cr.request_id, cr.legal_area,
+              sa.start_at, sa.deadline_at, sc.updated_at AS completed_at
+       FROM service_agreements sa
+       JOIN service_completions sc ON sc.agreement_id=sa.id AND sc.status='CONFIRMED'
+       JOIN classified_requests cr ON cr.request_id=sa.request_id AND cr.consultant_id=sa.consultant_id
+       WHERE sa.status='COMPLETED'
+     ),
+     case_stats AS (
+       SELECT consultant_id, legal_area,
+              COUNT(*)::int AS completed_services,
+              COUNT(*) FILTER (WHERE completed_at <= deadline_at)::int AS on_time_services,
+              ROUND(AVG(EXTRACT(EPOCH FROM (completed_at-start_at))/86400.0)::numeric,2) AS average_duration_days
+       FROM completed_cases
+       GROUP BY consultant_id, legal_area
+     ),
+     review_stats AS (
+       SELECT cc.consultant_id, cc.legal_area,
+              COUNT(*)::int AS review_count,
+              ROUND(AVG(rv.rating)::numeric,2) AS average_rating,
+              COUNT(*) FILTER (WHERE rv.rating >= 8)::int AS positive_reviews_count,
+              ROUND(AVG((COALESCE(rv.quality_score,rv.rating)+COALESCE(rv.result_score,rv.rating))/2.0)::numeric,2)
+                AS good_faith_average
+       FROM completed_cases cc
+       JOIN service_reviews rv ON rv.request_id=cc.request_id AND rv.subject_id=cc.consultant_id
+       JOIN users reviewer ON reviewer.id=rv.reviewer_id AND reviewer.role='CLIENT'
+       GROUP BY cc.consultant_id, cc.legal_area
+     ),
+     gratitude_stats AS (
+       SELECT cc.consultant_id, cc.legal_area, COUNT(g.id)::int AS gratitude_count
+       FROM completed_cases cc
+       LEFT JOIN service_gratitudes g
+         ON g.request_id=cc.request_id AND g.consultant_id=cc.consultant_id
+       GROUP BY cc.consultant_id, cc.legal_area
+     ),
+     complaint_stats AS (
+       SELECT cr.consultant_id, cr.legal_area,
+              COUNT(c.id)::int AS complaint_count,
+              COUNT(c.id) FILTER (WHERE c.decision_outcome='VIOLATION_CONFIRMED')::int
+                AS confirmed_violation_count
+       FROM classified_requests cr
+       LEFT JOIN complaints c
+         ON c.request_id=cr.request_id AND c.respondent_consultant_id=cr.consultant_id
+       GROUP BY cr.consultant_id, cr.legal_area
+     )
+     SELECT u.id, u.full_name, u.avatar_url, u.role AS professional_role,
+            cp.region, cp.experience_years, cp.specialties, ch.name AS chamber_name,
+            cs.completed_services, cs.on_time_services, cs.average_duration_days,
+            COALESCE(rv.review_count,0)::int AS review_count,
+            COALESCE(rv.average_rating,0)::numeric(5,2) AS average_rating,
+            COALESCE(rv.positive_reviews_count,0)::int AS positive_reviews_count,
+            COALESCE(rv.good_faith_average,0)::numeric(5,2) AS good_faith_average,
+            COALESCE(gs.gratitude_count,0)::int AS gratitude_count,
+            COALESCE(cps.complaint_count,0)::int AS complaint_count,
+            COALESCE(cps.confirmed_violation_count,0)::int AS confirmed_violation_count
+     FROM case_stats cs
+     JOIN users u ON u.id=cs.consultant_id AND u.status='ACTIVE'
+       AND u.role IN ('CONSULTANT','ADVOCATE')
+     JOIN consultant_profiles cp ON cp.user_id=u.id
+       AND cp.verification_status='VERIFIED'
+       AND cp.membership_status='ACTIVE'
+     LEFT JOIN chambers ch ON ch.id=cp.chamber_id
+     LEFT JOIN review_stats rv ON rv.consultant_id=cs.consultant_id AND rv.legal_area=cs.legal_area
+     LEFT JOIN gratitude_stats gs ON gs.consultant_id=cs.consultant_id AND gs.legal_area=cs.legal_area
+     LEFT JOIN complaint_stats cps ON cps.consultant_id=cs.consultant_id AND cps.legal_area=cs.legal_area
+     WHERE cs.legal_area=$1
+     ORDER BY u.full_name`,
+    [category]
+  );
+
+  const ranked = result.rows.map((row) => {
+    const completed = Number(row.completed_services || 0);
+    const reviews = Number(row.review_count || 0);
+    const averageRating = Number(row.average_rating || 0);
+    const positiveRate = reviews ? Number(row.positive_reviews_count || 0) / reviews * 100 : 0;
+    const onTimeRate = completed ? Number(row.on_time_services || 0) / completed * 100 : 0;
+    const goodFaith = reviews ? Number(row.good_faith_average || 0) * 10 : 50;
+    const gratitudeRate = completed
+      ? Math.min(100, Number(row.gratitude_count || 0) / completed * 100)
+      : 0;
+    // Only a substantiated chamber finding reduces this component. An allegation or rejected complaint does not.
+    const discipline = completed
+      ? Math.max(0, 100 - Number(row.confirmed_violation_count || 0) / completed * 100)
+      : 100;
+    const score = (
+      averageRating * 10 * 0.25 +
+      positiveRate * 0.25 +
+      onTimeRate * 0.15 +
+      goodFaith * 0.20 +
+      gratitudeRate * 0.10 +
+      discipline * 0.05
+    );
+    return {
+      ...row,
+      completed_services: completed,
+      review_count: reviews,
+      average_rating: averageRating,
+      positive_rate: Math.round(positiveRate * 10) / 10,
+      on_time_rate: Math.round(onTimeRate * 10) / 10,
+      good_faith_score: Math.round(goodFaith * 10) / 10,
+      gratitude_rate: Math.round(gratitudeRate * 10) / 10,
+      discipline_score: Math.round(discipline * 10) / 10,
+      ranking_score: Math.round(score * 10) / 10,
+      rankable: completed >= 3 && reviews >= 3,
+      minimum_sample: { completed_services: 3, client_reviews: 3 }
+    };
+  }).sort((a, b) =>
+    Number(b.rankable) - Number(a.rankable) ||
+    b.ranking_score - a.ranking_score ||
+    b.completed_services - a.completed_services ||
+    a.full_name.localeCompare(b.full_name, 'ru')
+  );
+
+  let position = 0;
+  const rankings = ranked.map((item) => ({
+    ...item,
+    position: item.rankable ? ++position : null
+  }));
+
+  res.json({
+    category: categoryMeta,
+    categories: PROFESSIONAL_RANKING_CATEGORIES,
+    country: 'Казахстан',
+    rankings,
+    methodology: {
+      scale: '0–100 баллов',
+      minimum: 'Для места в рейтинге требуется не менее 3 взаимно подтверждённых завершённых услуг и 3 отзывов клиентов.',
+      weights: [
+        { key: 'client_rating', label: 'Средняя оценка клиентов', weight: 25 },
+        { key: 'positive_work', label: 'Доля положительных отзывов (8–10 из 10)', weight: 25 },
+        { key: 'speed', label: 'Завершение услуг в срок', weight: 15 },
+        { key: 'good_faith', label: 'Оценки качества и соответствия результата договору', weight: 20 },
+        { key: 'gratitude', label: 'Благодарности клиентов относительно завершённых услуг', weight: 10 },
+        { key: 'discipline', label: 'Отсутствие подтверждённых палатой нарушений', weight: 5 }
+      ],
+      complaint_rule: 'Количество жалоб показывается отдельно. Снижение рейтинга происходит только по жалобам с итогом VIOLATION_CONFIRMED. Новые, рассматриваемые, отклонённые и жалобы без подтверждённого нарушения сами по себе баллы не снижают.',
+      scope: 'Рейтинг рассчитывается по проверенным данным, зарегистрированным на платформе, а не по всем юристам страны. Это информационный рейтинг платформы, не государственная аттестация и не гарантия исхода дела.'
+    }
+  });
+}));
+
 app.get('/api/direct-chats', requireAuth, asyncRoute(async (req,res) => {
   const result = await pool.query(
     `SELECT dc.id, other.id AS other_user_id, other.full_name AS other_name,
