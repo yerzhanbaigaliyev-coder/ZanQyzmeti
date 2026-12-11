@@ -63,6 +63,7 @@ import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.text.Collator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -4006,14 +4007,15 @@ private fun ConsultantDirectoryScreen(
             ?: item.optString("region").takeUnless { it.isBlank() || it == "null" }
             ?: "Город не указан"
     }
-    val cities = cityGroups.keys.sortedBy { it.lowercase(Locale("ru", "KZ")) }
+    val russianCollator = remember { Collator.getInstance(Locale("ru", "KZ")) }
+    val cities = cityGroups.keys.sortedWith { first, second -> russianCollator.compare(first, second) }
     val cityProfessionals = selectedCity?.let { cityGroups[it].orEmpty() }.orEmpty()
     val legalConsultants = cityProfessionals
         .filter { it.optString("professional_role") == "CONSULTANT" }
-        .sortedBy { it.optString("full_name").lowercase(Locale("ru", "KZ")) }
+        .sortedWith { first, second -> russianCollator.compare(first.optString("full_name"), second.optString("full_name")) }
     val advocates = cityProfessionals
         .filter { it.optString("professional_role") == "ADVOCATE" }
-        .sortedBy { it.optString("full_name").lowercase(Locale("ru", "KZ")) }
+        .sortedWith { first, second -> russianCollator.compare(first.optString("full_name"), second.optString("full_name")) }
 
     Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
