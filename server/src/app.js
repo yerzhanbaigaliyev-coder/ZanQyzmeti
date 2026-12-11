@@ -1191,7 +1191,7 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
   if (['CONSULTANT','ADVOCATE'].includes(req.user.role)) {
     const result = await pool.query(
       `SELECT r.id, r.client_id, r.assigned_consultant_id, r.title, r.description, r.category, r.budget_min, r.budget_max,
-              r.region, r.service_format, r.status, r.created_at,
+              r.region, r.service_format, r.status, r.cancellation_reason, r.cancelled_at, r.created_at,
               (SELECT COUNT(*) FROM service_messages m
                  WHERE m.request_id=r.id AND m.sender_id <> $1
                    AND NOT EXISTS (SELECT 1 FROM service_message_reads mr WHERE mr.message_id=m.id AND mr.user_id=$1)
