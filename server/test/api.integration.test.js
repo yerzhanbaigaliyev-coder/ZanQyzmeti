@@ -140,7 +140,7 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(directAttachmentInvalidType.status, 400);
   assert.equal(directAttachmentInvalidType.body.error, 'INVALID_ATTACHMENT');
 
-  const directAttachmentUnknownDelete = await api('/api/direct-chat-attachments/not-an-attachment-id', 'DELETE', {}, clientToken);
+  const directAttachmentUnknownDelete = await api('/api/direct-chat-attachments/00000000-0000-0000-0000-000000000099', 'DELETE', {}, clientToken);
   assert.equal(directAttachmentUnknownDelete.status, 404);
 
 
