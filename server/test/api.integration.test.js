@@ -67,6 +67,8 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(consultantRegistration.status, 201);
   const consultantId = consultantRegistration.body.user.id;
   const consultantToken = consultantRegistration.body.token;
+  const initialConsultantMe = await api('/api/auth/me', 'GET', undefined, consultantToken);
+  assert.equal(initialConsultantMe.status, 200);
 
   // Client-uploaded profile records must never be exposed through public profile links.
   const privateDocument = await pool.query(
@@ -86,6 +88,7 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
 
   // Regression: profileSchema must retain public profile fields instead of stripping them.
   const publicProfileUpdate = await api('/api/consultants/me', 'PUT', {
+    city: 'Астана',
     officeAddress: 'г. Астана, пр. Мәңгілік Ел, 10',
     serviceIdNumber: 'TEST-ID-2026',
     publicStatus: 'BUSY'
@@ -94,6 +97,7 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(publicProfileUpdate.body.profile.office_address, 'г. Астана, пр. Мәңгілік Ел, 10');
   assert.equal(publicProfileUpdate.body.profile.service_id_number, 'TEST-ID-2026');
   assert.equal(publicProfileUpdate.body.profile.public_status, 'BUSY');
+  assert.equal(publicProfileUpdate.body.profile.city, 'Астана');
 
   const publicDirectory = await api('/api/consultants');
   assert.equal(publicDirectory.status, 200);
@@ -102,6 +106,7 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(publicCard.office_address, 'г. Астана, пр. Мәңгілік Ел, 10');
   assert.equal(publicCard.service_id_number, 'TEST-ID-2026');
   assert.equal(publicCard.public_status, 'BUSY');
+  assert.equal(publicCard.city, 'Астана');
   assert.equal(publicCard.verification_status, 'PENDING');
 
   // Ranking endpoint is grouped by legal practice area and is available even when no verified professional has enough data yet.
