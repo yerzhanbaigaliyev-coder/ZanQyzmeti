@@ -1609,7 +1609,7 @@ private fun AssistantScreen(
                                         },
                                         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
                                     ) {
-                                        Text("\${index + 1}. " + source.optString("title", "Официальный источник"), fontSize = 10.sp, maxLines = 2, color = Blue)
+                                        Text("${index + 1}. " + source.optString("title", "Официальный источник"), fontSize = 10.sp, maxLines = 2, color = Blue)
                                     }
                                 }
                             }
