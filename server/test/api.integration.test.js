@@ -21,6 +21,18 @@ async function api(path, method = 'GET', body = undefined, token = undefined) {
   return { status: response.status, body: payload };
 }
 
+async function rawApi(path, token = undefined) {
+  const response = await fetch(baseUrl + path, {
+    headers: token ? { Authorization: 'Bearer ' + token } : {}
+  });
+  return {
+    status: response.status,
+    contentType: response.headers.get('content-type') || '',
+    disposition: response.headers.get('content-disposition') || '',
+    text: await response.text()
+  };
+}
+
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
   await pool.end();
@@ -284,6 +296,64 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(visibleRequests.status, 200);
   assert.equal(visibleRequests.body.requests.length, 1);
 
+  // A request without an accepted proposal can be removed from the client's list.
+  const unacceptedRequest = await api('/api/requests', 'POST', {
+    title: 'Request to remove before acceptance',
+    description: 'A test request which will be removed before any professional accepts it.',
+    category: 'CI tests',
+    serviceFormat: 'ONLINE'
+  }, clientToken);
+  assert.equal(unacceptedRequest.status, 201);
+  const unacceptedId = unacceptedRequest.body.request.id;
+  const removedByProfessional = await api('/api/requests/' + unacceptedId, 'DELETE', undefined, consultantToken);
+  assert.equal(removedByProfessional.status, 404);
+  const removedRequest = await api('/api/requests/' + unacceptedId, 'DELETE', undefined, clientToken);
+  assert.equal(removedRequest.status, 200);
+  const clientRequestsAfterRemove = await api('/api/requests', 'GET', undefined, clientToken);
+  assert.ok(!clientRequestsAfterRemove.body.requests.some((item) => item.id === unacceptedId));
+
+  // An assigned request may be closed while a contract is still awaiting the second consent.
+  const cancellableRequest = await api('/api/requests', 'POST', {
+    title: 'Request to close before agreement activation',
+    description: 'A test request that will be cancelled before the agreement is active.',
+    category: 'CI tests',
+    serviceFormat: 'ONLINE'
+  }, clientToken);
+  assert.equal(cancellableRequest.status, 201);
+  const cancellableId = cancellableRequest.body.request.id;
+  const cancellableProposal = await api('/api/requests/' + cancellableId + '/proposals', 'POST', {
+    price: 5000,
+    message: 'I can help with this test request.'
+  }, consultantToken);
+  assert.equal(cancellableProposal.status, 201);
+  const acceptedCancellableProposal = await api('/api/proposals/' + cancellableProposal.body.proposal.id + '/accept', 'POST', {}, clientToken);
+  assert.equal(acceptedCancellableProposal.status, 200);
+  const pendingAgreement = await api('/api/requests/' + cancellableId + '/agreement', 'POST', {
+    amount: 5000,
+    paymentMethod: 'BANK_TRANSFER',
+    paymentTiming: 'AFTER',
+    startAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    deadlineAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    workList: ['Тестовая консультация'],
+    clientRequirements: 'Провести тестовую консультацию по заявке.'
+  }, clientToken);
+  assert.equal(pendingAgreement.status, 201);
+  const partlyAcceptedAgreement = await api('/api/agreements/' + pendingAgreement.body.agreement.id + '/accept', 'PATCH', {}, clientToken);
+  assert.equal(partlyAcceptedAgreement.status, 200);
+  assert.equal(partlyAcceptedAgreement.body.agreement.status, 'PENDING_ACCEPTANCE');
+
+  const cancelledRequest = await api('/api/requests/' + cancellableId + '/cancel', 'PATCH', {
+    reason: 'Отсутствие необходимости в юридической услуге.'
+  }, clientToken);
+  assert.equal(cancelledRequest.status, 200);
+  const clientRequestsAfterCancel = await api('/api/requests', 'GET', undefined, clientToken);
+  const cancelledCard = clientRequestsAfterCancel.body.requests.find((item) => item.id === cancellableId);
+  assert.equal(cancelledCard.status, 'CANCELLED');
+  assert.equal(cancelledCard.agreement_status, 'CANCELLED');
+  const cancelledAgreementDownload = await rawApi('/api/agreements/' + pendingAgreement.body.agreement.id + '/document', clientToken);
+  assert.equal(cancelledAgreementDownload.status, 409);
+
+
   const proposalCreated = await api('/api/requests/' + requestId + '/proposals', 'POST', {
     price: 25000,
     message: 'I will review the agreement and provide a written list of risks and revisions.'
@@ -297,6 +367,64 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
 
   const accepted = await api('/api/proposals/' + proposalId + '/accept', 'POST', {}, clientToken);
   assert.equal(accepted.status, 200);
+
+
+  // A downloadable contract is available only after both parties confirm its terms.
+  const agreementStart = new Date(Date.now() + 60 * 60 * 1000);
+  const agreementDeadline = new Date(agreementStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const agreementCreated = await api('/api/requests/' + requestId + '/agreement', 'POST', {
+    amount: 25000,
+    paymentMethod: 'BANK_TRANSFER',
+    paymentTiming: 'AFTER',
+    startAt: agreementStart.toISOString(),
+    deadlineAt: agreementDeadline.toISOString(),
+    workList: ['Проверка договора', 'Подготовка письменных рекомендаций'],
+    clientRequirements: 'Проверить риски и предложить поправки к условиям договора.',
+    additionalTerms: 'Связь через чат приложения.'
+  }, clientToken);
+  assert.equal(agreementCreated.status, 201);
+  const agreementId = agreementCreated.body.agreement.id;
+  const agreementBeforeConsent = await rawApi('/api/agreements/' + agreementId + '/document', clientToken);
+  assert.equal(agreementBeforeConsent.status, 409);
+
+  const clientAgreementAccepted = await api('/api/agreements/' + agreementId + '/accept', 'PATCH', {}, clientToken);
+  assert.equal(clientAgreementAccepted.status, 200);
+  assert.equal(clientAgreementAccepted.body.agreement.status, 'PENDING_ACCEPTANCE');
+  const consultantAgreementAccepted = await api('/api/agreements/' + agreementId + '/accept', 'PATCH', {}, consultantToken);
+  assert.equal(consultantAgreementAccepted.status, 200);
+  assert.equal(consultantAgreementAccepted.body.agreement.status, 'ACTIVE');
+
+  const agreementWordClient = await rawApi('/api/agreements/' + agreementId + '/document', clientToken);
+  assert.equal(agreementWordClient.status, 200);
+  assert.ok(agreementWordClient.contentType.includes('application/msword'));
+  assert.ok(agreementWordClient.disposition.includes('.doc'));
+  assert.ok(agreementWordClient.text.includes('CI Test Client'));
+  assert.ok(agreementWordClient.text.includes('CI Test Consultant'));
+  assert.ok(agreementWordClient.text.includes('25'));
+  const agreementWordConsultant = await rawApi('/api/agreements/' + agreementId + '/document', consultantToken);
+  assert.equal(agreementWordConsultant.status, 200);
+
+  const completionCreated = await api('/api/agreements/' + agreementId + '/completion', 'POST', {
+    completionNote: 'Проверка документа выполнена, рекомендации переданы клиенту.'
+  }, consultantToken);
+  assert.equal(completionCreated.status, 201);
+  const completionId = completionCreated.body.completion.id;
+  const firstCompletionConfirm = await api('/api/completions/' + completionId + '/confirm', 'PATCH', {}, clientToken);
+  assert.equal(firstCompletionConfirm.status, 200);
+  assert.equal(firstCompletionConfirm.body.completion.status, 'PENDING');
+  const actBeforeMutualConfirm = await rawApi('/api/agreements/' + agreementId + '/act', clientToken);
+  assert.equal(actBeforeMutualConfirm.status, 409);
+  const secondCompletionConfirm = await api('/api/completions/' + completionId + '/confirm', 'PATCH', {}, consultantToken);
+  assert.equal(secondCompletionConfirm.status, 200);
+  assert.equal(secondCompletionConfirm.body.completion.status, 'CONFIRMED');
+
+  const actWordClient = await rawApi('/api/agreements/' + agreementId + '/act', clientToken);
+  assert.equal(actWordClient.status, 200);
+  assert.ok(actWordClient.contentType.includes('application/msword'));
+  assert.ok(actWordClient.text.includes('АКТ ОКАЗАННЫХ ЮРИДИЧЕСКИХ УСЛУГ'));
+  assert.ok(actWordClient.text.includes('CI Test Client'));
+  const actWordConsultant = await rawApi('/api/agreements/' + agreementId + '/act', consultantToken);
+  assert.equal(actWordConsultant.status, 200);
 
   const complaint = await api('/api/complaints', 'POST', {
     respondentConsultantId: consultantId,
