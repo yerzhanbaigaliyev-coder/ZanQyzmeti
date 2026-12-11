@@ -56,6 +56,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -2933,6 +2937,9 @@ private fun ProfileScreen(
     var showLogoutConfirmation by remember { mutableStateOf(false) }
     var deletePassword by remember { mutableStateOf("") }
     var avatarBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var showAvatarPreview by remember { mutableStateOf(false) }
+    var statusMenuExpanded by remember { mutableStateOf(false) }
+    var professionalProfileExpanded by remember(user.optString("id")) { mutableStateOf(false) }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try {
@@ -3012,6 +3019,20 @@ private fun ProfileScreen(
             } catch (e: Exception) { uploadStatus = e.message ?: "Не удалось открыть выбранный файл." }
         }
     }
+    val saveProfessionalProfile: (String) -> Unit = { selectedStatus ->
+        val specialtiesArray = JSONArray()
+        specialties.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { specialtiesArray.put(it) }
+        val body = JSONObject()
+            .put("registrationNumber", registration)
+            .put("region", region)
+            .put("experienceYears", experience.toIntOrNull() ?: 0)
+            .put("specialties", specialtiesArray)
+            .put("bio", bio)
+            .put("officeAddress", officeAddress)
+            .put("serviceIdNumber", serviceIdNumber)
+            .put("publicStatus", selectedStatus)
+        onSaveConsultant(body)
+    }
     LaunchedEffect(user.optString("avatar_url")) {
         if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") {
             ApiClient.call("GET", "/api/profile/avatar/url", onSuccess = { response ->
@@ -3040,22 +3061,108 @@ private fun ProfileScreen(
             Spacer(Modifier.height(10.dp))
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    if (avatarBitmap != null) {
-                        Image(bitmap = avatarBitmap!!.asImageBitmap(), contentDescription = "Фото профиля",
-                            modifier = Modifier.size(104.dp).align(Alignment.CenterHorizontally).background(Pale, RoundedCornerShape(52.dp)),
-                            contentScale = ContentScale.Crop)
-                    } else {
-                        Box(Modifier.size(104.dp).align(Alignment.CenterHorizontally).background(Pale, RoundedCornerShape(52.dp)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Person, contentDescription = "Фото профиля", tint = Blue, modifier = Modifier.size(56.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            Modifier.size(112.dp)
+                                .background(Pale, CircleShape)
+                                .then(if (avatarBitmap != null) Modifier.clickable { showAvatarPreview = true } else Modifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (avatarBitmap != null) {
+                                Image(
+                                    bitmap = avatarBitmap!!.asImageBitmap(),
+                                    contentDescription = "Увеличить фото профиля",
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Icon(Icons.Default.Person, contentDescription = "Фото профиля", tint = Blue, modifier = Modifier.size(58.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(user.optString("full_name"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Navy)
+                            Text(user.optString("phone"), color = Color.Gray, fontSize = 12.sp)
+                            Text("Роль: " + roleLabel(role), color = Blue, fontSize = 11.sp)
+                            if (role in listOf("CONSULTANT", "ADVOCATE")) {
+                                val statusLabel = when (publicStatus) {
+                                    "BUSY" -> "Временно занят"
+                                    "UNAVAILABLE" -> "Не принимает заказы"
+                                    else -> "Доступен для заказов"
+                                }
+                                val statusColor = when (publicStatus) {
+                                    "BUSY" -> Color(0xFFC28A21)
+                                    "UNAVAILABLE" -> Red
+                                    else -> Color(0xFF16804A)
+                                }
+                                Box {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth().clickable { statusMenuExpanded = true },
+                                        color = statusColor.copy(alpha = .10f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = .45f))
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(Modifier.size(8.dp).background(statusColor, CircleShape))
+                                            Text(statusLabel, color = Navy, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                            Text("▾", color = Navy, fontSize = 13.sp)
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = statusMenuExpanded,
+                                        onDismissRequest = { statusMenuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Доступен для заказов") },
+                                            onClick = {
+                                                statusMenuExpanded = false
+                                                publicStatus = "AVAILABLE"
+                                                saveProfessionalProfile("AVAILABLE")
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Временно занят") },
+                                            onClick = {
+                                                statusMenuExpanded = false
+                                                publicStatus = "BUSY"
+                                                saveProfessionalProfile("BUSY")
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Не принимаю заказы") },
+                                            onClick = {
+                                                statusMenuExpanded = false
+                                                publicStatus = "UNAVAILABLE"
+                                                saveProfessionalProfile("UNAVAILABLE")
+                                            }
+                                        )
+                                    }
+                                }
+                                Text("Нажмите, чтобы изменить статус", color = Color.Gray, fontSize = 9.sp)
+                            }
                         }
                     }
                     OutlinedButton(onClick = { avatarPicker.launch(arrayOf("image/jpeg", "image/png")) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Добавить или изменить фотографию профиля")
+                        Text(if (avatarBitmap == null) "Добавить фотографию профиля" else "Изменить фотографию профиля")
                     }
-                    if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") TextButton(onClick = { onDeleteAvatar(); avatarBitmap = null; user.put("avatar_url", JSONObject.NULL); uploadStatus = "Фото профиля удалено." }, modifier = Modifier.fillMaxWidth()) { Text("Удалить фото профиля", color = Red) }
-                    Text(user.optString("full_name"), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Navy)
-                    Text(user.optString("phone"), color = Color.Gray)
-                    Text("Роль: ${roleLabel(role)}", color = Blue)
+                    if (user.optString("avatar_url").isNotBlank() && user.optString("avatar_url") != "null") {
+                        TextButton(
+                            onClick = {
+                                onDeleteAvatar()
+                                avatarBitmap = null
+                                user.put("avatar_url", JSONObject.NULL)
+                                uploadStatus = "Фото профиля удалено."
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Удалить фото профиля", color = Red) }
+                    }
                     if (role in listOf("CONSULTANT", "ADVOCATE")) {
                         if (role == "ADVOCATE") {
                             Text("Номер лицензии адвоката: " + advocateLicenseNumber.ifBlank { "не указан" }, color = Navy, fontSize = 12.sp)
@@ -3073,79 +3180,66 @@ private fun ProfileScreen(
         }
         if (role in listOf("CONSULTANT", "ADVOCATE")) {
             item {
-                Text("Профессиональный профиль", color = Navy, fontWeight = FontWeight.Bold)
-                OutlinedTextField(registration, { registration = it }, label = { Text("Регистрационный номер") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(region, { region = it }, label = { Text("Регион") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(experience, { experience = it.filter(Char::isDigit) }, label = { Text("Стаж, лет") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(bio, { bio = it.take(1200) }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp), minLines = 3, maxLines = 5)
-                OutlinedTextField(officeAddress, { officeAddress = it }, label = { Text("Адрес офиса") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(serviceIdNumber, { serviceIdNumber = it }, label = { Text("Номер удостоверения") }, modifier = Modifier.fillMaxWidth())
-                Text("Статус, который увидят все пользователи", color = Navy, fontWeight = FontWeight.Medium)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                ) {
-                    FilterChip(selected = publicStatus == "AVAILABLE", onClick = { publicStatus = "AVAILABLE" }, label = { Text("Доступен для заказов") })
-                    FilterChip(selected = publicStatus == "BUSY", onClick = { publicStatus = "BUSY" }, label = { Text("Временно занят") })
-                    FilterChip(selected = publicStatus == "UNAVAILABLE", onClick = { publicStatus = "UNAVAILABLE" }, label = { Text("Не принимаю заказы") })
-                }
-                val availabilityMessage = when (publicStatus) {
-                    "BUSY" -> "Временно заняты. Пользователи увидят этот статус в вашем открытом профиле. Вы сможете изменить его, когда снова будете готовы принимать обращения."
-                    "UNAVAILABLE" -> "Сейчас новые заказы не принимаете. Статус будет виден посетителям профиля и не отменяет уже принятые обязательства."
-                    else -> "Готовы рассматривать новые обращения. Клиенты увидят, что вы доступны для заказов, и смогут написать вам."
-                }
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = when (publicStatus) {
-                            "BUSY" -> Color(0xFFFFF4DE)
-                            "UNAVAILABLE" -> Color(0xFFFFE8E8)
-                            else -> Color(0xFFE3F5E9)
-                        }
-                    ),
-                    shape = RoundedCornerShape(13.dp)
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            Modifier.size(9.dp).background(
-                                when (publicStatus) {
-                                    "BUSY" -> Color(0xFFC28A21)
-                                    "UNAVAILABLE" -> Red
-                                    else -> Color(0xFF16804A)
-                                },
-                                RoundedCornerShape(50)
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                professionalProfileExpanded = !professionalProfileExpanded
+                            }.padding(15.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Профессиональный профиль", color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                val summary = listOf(
+                                    region.takeIf { it.isNotBlank() },
+                                    if ((experience.toIntOrNull() ?: 0) > 0) "Стаж: $experience лет" else null,
+                                    specialties.takeIf { it.isNotBlank() }
+                                ).filterNotNull().joinToString(" · ")
+                                Text(
+                                    if (summary.isBlank()) "Данные скрыты · нажмите, чтобы заполнить профиль"
+                                    else if (professionalProfileExpanded) "Редактирование сведений специалиста"
+                                    else summary,
+                                    color = Color.Gray,
+                                    fontSize = 10.sp,
+                                    maxLines = 2
+                                )
+                            }
+                            Text(
+                                if (professionalProfileExpanded) "Свернуть  ▴" else "Открыть  ▾",
+                                color = Blue,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
-                        )
-                        Text(availabilityMessage, color = Navy, fontSize = 11.sp, lineHeight = 15.sp)
+                        }
+                        if (professionalProfileExpanded) {
+                            Divider(color = Pale)
+                            Column(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                OutlinedTextField(registration, { registration = it }, label = { Text("Регистрационный номер") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(region, { region = it }, label = { Text("Регион") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(experience, { experience = it.filter(Char::isDigit) }, label = { Text("Стаж, лет") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                                OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(bio, { bio = it.take(1200) }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp), minLines = 3, maxLines = 5)
+                                OutlinedTextField(officeAddress, { officeAddress = it }, label = { Text("Адрес офиса") }, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(serviceIdNumber, { serviceIdNumber = it }, label = { Text("Номер удостоверения") }, modifier = Modifier.fillMaxWidth())
+                                Text("Статус доступности меняется возле фотографии профиля.", color = Color.Gray, fontSize = 10.sp)
+                                Button(
+                                    onClick = {
+                                        saveProfessionalProfile(publicStatus)
+                                        professionalProfileExpanded = false
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Сохранить профессиональные данные") }
+                            }
+                        }
                     }
                 }
-                Text(
-                    "Статус можно менять в любое время. Он показывается в публичной карточке и помогает клиенту понять, удобно ли сейчас обращаться к специалисту.",
-                    color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
-                )
-                Button(
-                    onClick = {
-                        val array = JSONArray()
-                        specialties.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { array.put(it) }
-                        val body = JSONObject()
-                            .put("registrationNumber", registration)
-                            .put("region", region)
-                            .put("experienceYears", experience.toIntOrNull() ?: 0)
-                            .put("specialties", array)
-                            .put("bio", bio)
-                            .put("officeAddress", officeAddress)
-                            .put("serviceIdNumber", serviceIdNumber)
-                            .put("publicStatus", publicStatus)
-                        onSaveConsultant(body)
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Сохранить изменения профиля") }
-                Text("Статус проверки палаты отображается выше. Изменение контактных и публичных сведений само по себе не отменяет уже принятое палатой решение.", color = Color.Gray, fontSize = 11.sp)
             }
         }
         if (role in listOf("CONSULTANT", "ADVOCATE")) {
@@ -3229,6 +3323,30 @@ private fun ProfileScreen(
                 Icon(Icons.Default.Logout, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Выйти из аккаунта")
+            }
+        }
+    }
+    if (showAvatarPreview && avatarBitmap != null) {
+        Dialog(
+            onDismissRequest = { showAvatarPreview = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = .94f))
+                    .clickable { showAvatarPreview = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = avatarBitmap!!.asImageBitmap(),
+                    contentDescription = "Увеличенное фото профиля",
+                    modifier = Modifier.fillMaxWidth(.94f).fillMaxHeight(.82f),
+                    contentScale = ContentScale.Fit
+                )
+                TextButton(
+                    onClick = { showAvatarPreview = false },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)
+                ) { Text("Закрыть", color = Color.White) }
             }
         }
     }
