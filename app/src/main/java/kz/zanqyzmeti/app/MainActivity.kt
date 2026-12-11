@@ -97,6 +97,102 @@ private fun isoDate(daysAhead: Long): String = SimpleDateFormat("yyyy-MM-dd'T'HH
     timeZone = TimeZone.getTimeZone("UTC")
 }.format(Date(System.currentTimeMillis() + daysAhead * 24L * 60L * 60L * 1000L))
 
+private val KAZAKHSTAN_CITIES = listOf(
+    "Астана", "Алматы", "Шымкент", "Актау", "Актобе", "Атырау", "Жезказган",
+    "Караганда", "Кокшетау", "Конаев", "Костанай", "Кызылорда", "Павлодар",
+    "Петропавловск", "Семей", "Талдыкорган", "Тараз", "Туркестан", "Уральск",
+    "Усть-Каменогорск", "Экибастуз", "Балхаш", "Жанаозен", "Риддер", "Рудный",
+    "Темиртау", "Степногорск", "Кентау", "Сатпаев", "Арыс"
+)
+
+private fun pickerDateMillis(value: String): Long? = try {
+    java.time.LocalDate.parse(value.take(10))
+        .atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+} catch (_: Exception) { null }
+
+private fun pickerDateValue(millis: Long): String =
+    java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC)
+        .toLocalDate().toString()
+
+private fun pickerDateDisplay(value: String): String = try {
+    java.time.LocalDate.parse(value.take(10))
+        .format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale("ru")))
+} catch (_: Exception) { "" }
+
+@Composable
+private fun CalendarDateField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    val dateState = rememberDatePickerState(initialSelectedDateMillis = pickerDateMillis(value))
+    OutlinedTextField(
+        value = pickerDateDisplay(value).ifBlank { "Нажмите, чтобы выбрать дату" },
+        onValueChange = {},
+        readOnly = true,
+        label = { Text(label) },
+        trailingIcon = {
+            TextButton(onClick = { showPicker = true }) { Text("Календарь") }
+        },
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true
+    )
+    if (showPicker) {
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        dateState.selectedDateMillis?.let { onValueChange(pickerDateValue(it)) }
+                        showPicker = false
+                    },
+                    enabled = dateState.selectedDateMillis != null
+                ) { Text("Выбрать") }
+            },
+            dismissButton = { TextButton(onClick = { showPicker = false }) { Text("Отмена") } }
+        ) {
+            DatePicker(state = dateState)
+        }
+    }
+}
+
+@Composable
+private fun CityPickerField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onValueChange(it.take(120)) },
+            label = { Text("Город") },
+            placeholder = { Text("Выберите или введите город") },
+            trailingIcon = { TextButton(onClick = { expanded = true }) { Text("Список") } },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 320.dp)
+        ) {
+            KAZAKHSTAN_CITIES.forEach { cityName ->
+                DropdownMenuItem(
+                    text = { Text(cityName) },
+                    onClick = {
+                        onValueChange(cityName)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private var notificationTab by mutableStateOf("Главная")
 
@@ -1459,10 +1555,10 @@ private fun AuthScreen(
                             advocateLicense, { advocateLicense = it },
                             label = { Text("Номер лицензии") }, modifier = Modifier.fillMaxWidth(), singleLine = true
                         )
-                        OutlinedTextField(
-                            advocateLicenseDate, { advocateLicenseDate = it },
-                            label = { Text("Дата выдачи (ГГГГ-ММ-ДД, необязательно)") },
-                            modifier = Modifier.fillMaxWidth(), singleLine = true
+                        CalendarDateField(
+                            label = "Дата выдачи лицензии (необязательно)",
+                            value = advocateLicenseDate,
+                            onValueChange = { advocateLicenseDate = it }
                         )
                         Text("Сведения проверяет выбранная палата внутри платформы. Подключения к государственным реестрам нет.", color = Color.Gray, fontSize = 11.sp)
                     }
@@ -1772,8 +1868,10 @@ private fun ConsultationsScreen(
     busy: Boolean
 ) {
     var topic by remember { mutableStateOf("") }
-    var startsAt by remember { mutableStateOf("") }
-    var endsAt by remember { mutableStateOf("") }
+    var startDate by remember { mutableStateOf("") }
+    var endDate by remember { mutableStateOf("") }
+    var startTime by remember { mutableStateOf("10:00") }
+    var endTime by remember { mutableStateOf("11:00") }
     var format by remember { mutableStateOf("ONLINE") }
     var location by remember { mutableStateOf("") }
     var slotValidation by remember { mutableStateOf("") }
@@ -1791,8 +1889,10 @@ private fun ConsultationsScreen(
         }
         if(role in listOf("CONSULTANT","ADVOCATE")) {
             Text("Укажите свободное время, в которое клиенты смогут записаться на консультацию.",color=Color.Gray,fontSize=12.sp)
-            OutlinedTextField(value=startsAt,onValueChange={startsAt=it;slotValidation=""},label={Text("Начало (дд.мм.гггг, чч:мм)")},placeholder={Text("10.12.2026, 10:00")},modifier=Modifier.fillMaxWidth(),singleLine=true)
-            OutlinedTextField(value=endsAt,onValueChange={endsAt=it;slotValidation=""},label={Text("Окончание (дд.мм.гггг, чч:мм)")},placeholder={Text("10.12.2026, 11:00")},modifier=Modifier.fillMaxWidth(),singleLine=true)
+            CalendarDateField("Дата начала консультаций", startDate, { startDate = it; slotValidation = "" })
+            OutlinedTextField(value=startTime,onValueChange={startTime=it.filter { ch -> ch.isDigit() || ch == ':' }.take(5);slotValidation=""},label={Text("Время начала (чч:мм)")},placeholder={Text("10:00")},modifier=Modifier.fillMaxWidth(),singleLine=true)
+            CalendarDateField("Дата окончания консультаций", endDate, { endDate = it; slotValidation = "" })
+            OutlinedTextField(value=endTime,onValueChange={endTime=it.filter { ch -> ch.isDigit() || ch == ':' }.take(5);slotValidation=""},label={Text("Время окончания (чч:мм)")},placeholder={Text("11:00")},modifier=Modifier.fillMaxWidth(),singleLine=true)
             OutlinedTextField(value=location,onValueChange={location=it},label={Text("Адрес (если офлайн)")},modifier=Modifier.fillMaxWidth())
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected=format=="ONLINE",onClick={format="ONLINE"},label={Text("Онлайн")})
@@ -1801,22 +1901,26 @@ private fun ConsultationsScreen(
             if (slotValidation.isNotBlank()) Text(slotValidation, color = Red, fontSize = 11.sp)
             Button(
                 onClick = {
-                    val startDate = parseAppointmentDateTime(startsAt)
-                    val endDate = parseAppointmentDateTime(endsAt)
+                    val appointmentStart = parseAppointmentDateTime(
+                        startDate.takeIf { it.isNotBlank() }?.let { pickerDateDisplay(it) + ", " + startTime }.orEmpty()
+                    )
+                    val appointmentEnd = parseAppointmentDateTime(
+                        endDate.takeIf { it.isNotBlank() }?.let { pickerDateDisplay(it) + ", " + endTime }.orEmpty()
+                    )
                     when {
-                        startDate == null || endDate == null -> slotValidation = "Введите дату и время в формате дд.мм.гггг, чч:мм."
-                        startDate <= Date() -> slotValidation = "Время начала должно быть в будущем."
-                        endDate <= startDate -> slotValidation = "Время окончания должно быть позже начала."
-                        endDate.time - startDate.time > 4 * 60 * 60 * 1000L -> slotValidation = "Один интервал не может превышать 4 часа."
+                        appointmentStart == null || appointmentEnd == null -> slotValidation = "Выберите дату в календаре и укажите время в формате чч:мм."
+                        appointmentStart <= Date() -> slotValidation = "Время начала должно быть в будущем."
+                        appointmentEnd <= appointmentStart -> slotValidation = "Время окончания должно быть позже начала."
+                        appointmentEnd.time - appointmentStart.time > 4 * 60 * 60 * 1000L -> slotValidation = "Один интервал не может превышать 4 часа."
                         format == "OFFLINE" && location.isBlank() -> slotValidation = "Для очной консультации укажите адрес."
                         else -> {
                             slotValidation = ""
-                            onAddSlot(appointmentDateToIso(startDate), appointmentDateToIso(endDate), format, location.trim())
-                            startsAt = ""; endsAt = ""; location = ""
+                            onAddSlot(appointmentDateToIso(appointmentStart), appointmentDateToIso(appointmentEnd), format, location.trim())
+                            startDate = ""; endDate = ""; startTime = "10:00"; endTime = "11:00"; location = ""
                         }
                     }
                 },
-                enabled = startsAt.isNotBlank() && endsAt.isNotBlank() && !busy,
+                enabled = startDate.isNotBlank() && endDate.isNotBlank() && startTime.length == 5 && endTime.length == 5 && !busy,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Red)
             ) { Text("Опубликовать время") }
@@ -2106,6 +2210,7 @@ private fun RequestsScreen(
     var deleteConfirmation by remember { mutableStateOf<JSONObject?>(null) }
     var cancelConfirmation by remember { mutableStateOf<JSONObject?>(null) }
     var cancelReason by remember { mutableStateOf("Отсутствие необходимости") }
+    var searchQuery by remember { mutableStateOf("") }
     val isCompleted: (JSONObject) -> Boolean = { item ->
         item.optString("completion_status") == "CONFIRMED" ||
             item.optString("agreement_status") == "COMPLETED" ||
@@ -2114,6 +2219,13 @@ private fun RequestsScreen(
     val historyRequests = requests.filter(isCompleted)
     val activeRequests = requests.filterNot(isCompleted)
     val visibleRequests = if (showHistory) historyRequests else activeRequests
+    val filteredRequests = if (role in listOf("CONSULTANT", "ADVOCATE") && searchQuery.isNotBlank()) {
+        val query = searchQuery.trim()
+        visibleRequests.filter { item ->
+            listOf("title", "description", "category", "region")
+                .any { field -> item.optString(field).contains(query, ignoreCase = true) }
+        }
+    } else visibleRequests
     Column(Modifier.fillMaxSize().background(Pale).padding(horizontal = 16.dp, vertical = 14.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2153,14 +2265,35 @@ private fun RequestsScreen(
                 OutlinedButton(onClick = { showHistory = true }, modifier = Modifier.weight(1f)) { Text("История (${historyRequests.size})") }
             }
         }
+        if (role in listOf("CONSULTANT", "ADVOCATE")) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it.take(120) },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Поиск заявки по словам…") },
+                label = { Text("Найти заявку") },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        TextButton(onClick = { searchQuery = "" }) { Text("Очистить") }
+                    }
+                },
+                singleLine = true
+            )
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (visibleRequests.isEmpty()) {
+        if (filteredRequests.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (showHistory) "Завершённых услуг пока нет." else if (role in listOf("CONSULTANT", "ADVOCATE")) "Пока нет открытых или принятых заказов." else "Пока нет текущих заявок.", color = Color.Gray)
+                Text(
+                    if (searchQuery.isNotBlank()) "По вашему запросу ничего не найдено."
+                    else if (showHistory) "Завершённых услуг пока нет."
+                    else if (role in listOf("CONSULTANT", "ADVOCATE")) "Пока нет открытых или принятых заказов."
+                    else "Пока нет текущих заявок.",
+                    color = Color.Gray
+                )
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(visibleRequests, key = { it.optString("id") }) { item ->
+                items(filteredRequests, key = { it.optString("id") }) { item ->
                     RequestCard(
                         item = item,
                         role = role,
@@ -2627,7 +2760,11 @@ private fun ChambersScreen(
                                 var performance by remember(membership.optString("id")) { mutableStateOf<JSONObject?>(null) }
                                 Text("Членский взнос", color = Navy, fontWeight = FontWeight.Bold)
                                 OutlinedTextField(duesAmount, { duesAmount = it }, label = { Text("Сумма взноса, ₸") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                                OutlinedTextField(dueDate, { dueDate = it }, label = { Text("Следующая дата оплаты: ГГГГ-ММ-ДД") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                                CalendarDateField(
+                                    label = "Следующая дата оплаты",
+                                    value = dueDate,
+                                    onValueChange = { dueDate = it }
+                                )
                                 Button(onClick = {
                                     ApiClient.call("PUT", "/api/chamber/memberships/${membership.optString("id")}/dues",
                                         JSONObject().put("amount", duesAmount.toDoubleOrNull()).put("nextDueDate", dueDate.trim()),
@@ -2934,6 +3071,7 @@ private fun ProfileScreen(
 ) {
     val role = user.optString("role")
     var registration by remember(user) { mutableStateOf(user.optString("registration_number").takeUnless { it == "null" } ?: "") }
+    var city by remember(user) { mutableStateOf(user.optString("city").takeUnless { it == "null" } ?: "") }
     var region by remember(user) { mutableStateOf(user.optString("region").takeUnless { it == "null" } ?: "") }
     var experience by remember(user) { mutableStateOf(user.optString("experience_years").takeUnless { it == "null" } ?: "0") }
     var specialties by remember(user) { mutableStateOf(user.optJSONArray("specialties")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } } ?: "") }
@@ -3055,6 +3193,7 @@ private fun ProfileScreen(
         specialties.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { specialtiesArray.put(it) }
         val body = JSONObject()
             .put("registrationNumber", registration)
+            .put("city", city)
             .put("region", region)
             .put("experienceYears", experience.toIntOrNull() ?: 0)
             .put("specialties", specialtiesArray)
@@ -3248,7 +3387,7 @@ private fun ProfileScreen(
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("Профессиональный профиль", color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                 val summary = listOf(
-                                    region.takeIf { it.isNotBlank() },
+                                    city.takeIf { it.isNotBlank() } ?: region.takeIf { it.isNotBlank() },
                                     if ((experience.toIntOrNull() ?: 0) > 0) "Стаж: $experience лет" else null,
                                     specialties.takeIf { it.isNotBlank() }
                                 ).filterNotNull().joinToString(" · ")
@@ -3275,7 +3414,8 @@ private fun ProfileScreen(
                                 verticalArrangement = Arrangement.spacedBy(9.dp)
                             ) {
                                 OutlinedTextField(registration, { registration = it }, label = { Text("Регистрационный номер") }, modifier = Modifier.fillMaxWidth())
-                                OutlinedTextField(region, { region = it }, label = { Text("Регион") }, modifier = Modifier.fillMaxWidth())
+                                CityPickerField(city, { city = it })
+                                OutlinedTextField(region, { region = it }, label = { Text("Регион / область") }, modifier = Modifier.fillMaxWidth())
                                 OutlinedTextField(experience, { experience = it.filter(Char::isDigit) }, label = { Text("Стаж, лет") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                                 OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
                                 OutlinedTextField(bio, { bio = it.take(1200) }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp), minLines = 3, maxLines = 5)
@@ -3851,21 +3991,108 @@ private fun ConsultantDirectoryScreen(
     onRefresh: () -> Unit,
     onMessage: (JSONObject) -> Unit
 ) {
+    var selectedCity by remember { mutableStateOf<String?>(null) }
+    val cityGroups = consultants.groupBy { item ->
+        item.optString("city").takeUnless { it.isBlank() || it == "null" }
+            ?: item.optString("region").takeUnless { it.isBlank() || it == "null" }
+            ?: "Город не указан"
+    }
+    val cities = cityGroups.keys.sortedBy { it.lowercase(Locale("ru", "KZ")) }
+    val cityProfessionals = selectedCity?.let { cityGroups[it].orEmpty() }.orEmpty()
+    val legalConsultants = cityProfessionals
+        .filter { it.optString("professional_role") == "CONSULTANT" }
+        .sortedBy { it.optString("full_name").lowercase(Locale("ru", "KZ")) }
+    val advocates = cityProfessionals
+        .filter { it.optString("professional_role") == "ADVOCATE" }
+        .sortedBy { it.optString("full_name").lowercase(Locale("ru", "KZ")) }
+
     Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("КАТАЛОГ СПЕЦИАЛИСТОВ", color = Color.White.copy(alpha = .7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("Консультанты", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Выберите специалиста для связи", color = Color.White.copy(alpha = .82f), fontSize = 11.sp)
+                    Text("Юристы и адвокаты", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        selectedCity ?: "Сначала выберите город",
+                        color = Color.White.copy(alpha = .82f),
+                        fontSize = 11.sp
+                    )
                 }
                 IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = Color.White) }
             }
         }
-        if (consultants.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Пока нет доступных специалистов.", color = Color.Gray) }
-        else LazyColumn(contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            items(consultants, key = { it.optString("id") }) { consultant ->
-                ConsultantDirectoryCard(consultant, currentUserId, onMessage)
+        if (consultants.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Пока нет доступных специалистов.", color = Color.Gray)
+            }
+        } else if (selectedCity == null) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 12.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                item {
+                    Text("Города Казахстана", color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Нажмите на город, чтобы увидеть специалистов. В каждом списке порядок по алфавиту.", color = Color.Gray, fontSize = 11.sp)
+                }
+                items(cities, key = { it }) { cityName ->
+                    val people = cityGroups[cityName].orEmpty()
+                    val consultantCount = people.count { it.optString("professional_role") == "CONSULTANT" }
+                    val advocateCount = people.count { it.optString("professional_role") == "ADVOCATE" }
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { selectedCity = cityName },
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        shape = RoundedCornerShape(15.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Home, contentDescription = null, tint = Blue, modifier = Modifier.size(24.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(cityName, color = Navy, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text(
+                                    "Юр. консультанты: $consultantCount · Адвокаты: $advocateCount",
+                                    color = Color.Gray,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            Text(people.size.toString(), color = Blue, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Spacer(Modifier.width(5.dp))
+                            Text("›", color = Blue, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                TextButton(onClick = { selectedCity = null }) { Text("‹ Все города", color = Blue) }
+                Text(selectedCity!!, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    item {
+                        Text("Юридические консультанты (${legalConsultants.size})", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    if (legalConsultants.isEmpty()) item {
+                        Text("В этом городе пока нет юридических консультантов.", color = Color.Gray, fontSize = 11.sp)
+                    }
+                    items(legalConsultants, key = { "consultant-" + it.optString("id") }) { person ->
+                        ConsultantDirectoryCard(person, currentUserId, onMessage)
+                    }
+                    item {
+                        Text("Адвокаты (${advocates.size})", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    if (advocates.isEmpty()) item {
+                        Text("В этом городе пока нет адвокатов.", color = Color.Gray, fontSize = 11.sp)
+                    }
+                    items(advocates, key = { "advocate-" + it.optString("id") }) { person ->
+                        ConsultantDirectoryCard(person, currentUserId, onMessage)
+                    }
+                }
             }
         }
     }
@@ -3920,8 +4147,9 @@ private fun ConsultantDirectoryCard(consultant: JSONObject, currentUserId: Strin
                     Text(status, color = if (consultant.optString("public_status") == "UNAVAILABLE") Red else Blue, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Text(verificationLabel, color = if (verificationStatus == "VERIFIED") Color(0xFF16804A) else Red, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                     Text("Палата: " + (chamberName ?: "не состоит / не указана"), color = Color(0xFF52637B), fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                    val region = consultant.optString("region")
-                    if (region.isNotBlank() && region != "null") Text(region, color = Color.Gray, fontSize = 11.sp)
+                    val cityName = consultant.optString("city").takeUnless { it.isBlank() || it == "null" }
+                        ?: consultant.optString("region").takeUnless { it.isBlank() || it == "null" }
+                    if (cityName != null) Text(cityName, color = Color.Gray, fontSize = 11.sp)
                     Text(String.format(Locale.US, "%.1f/10", rating) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text("Оценок: ${consultant.optInt("review_count")}", color = Color.Gray, fontSize = 10.sp)
                 }
@@ -4069,8 +4297,8 @@ private fun AgreementDialog(
     var amount by remember { mutableStateOf("") }
     var paymentMethod by remember { mutableStateOf("BANK_TRANSFER") }
     var paymentTiming by remember { mutableStateOf("AFTER") }
-    var startAt by remember { mutableStateOf(isoDate(0)) }
-    var deadlineAt by remember { mutableStateOf(isoDate(7)) }
+    var startAt by remember { mutableStateOf(isoDate(0).take(10)) }
+    var deadlineAt by remember { mutableStateOf(isoDate(7).take(10)) }
     var workList by remember { mutableStateOf("Правовой анализ ситуации\nПодготовка необходимых документов\nКонсультация клиента") }
     var requirements by remember { mutableStateOf("Клиент предоставляет необходимые документы и достоверную информацию по делу.") }
     var additionalTerms by remember { mutableStateOf("") }
@@ -4092,8 +4320,8 @@ private fun AgreementDialog(
                     FilterChip(selected = paymentTiming == "AFTER", onClick = { paymentTiming = "AFTER" }, label = { Text("После") })
                     FilterChip(selected = paymentTiming == "MILESTONE", onClick = { paymentTiming = "MILESTONE" }, label = { Text("Этапами") })
                 }
-                OutlinedTextField(startAt, { startAt = it }, label = { Text("Дата начала") }, singleLine = true)
-                OutlinedTextField(deadlineAt, { deadlineAt = it }, label = { Text("Дата окончания") }, singleLine = true)
+                CalendarDateField("Дата начала", startAt, { startAt = it })
+                CalendarDateField("Дата окончания", deadlineAt, { deadlineAt = it })
                 OutlinedTextField(workList, { workList = it }, label = { Text("Перечень работ — по строкам") }, minLines = 3)
                 OutlinedTextField(requirements, { requirements = it }, label = { Text("Требования клиента") }, minLines = 2)
                 OutlinedTextField(additionalTerms, { additionalTerms = it }, label = { Text("Дополнительные условия (необязательно)") }, minLines = 2)
