@@ -216,7 +216,7 @@ app.post('/api/auth/login', authLimiter, asyncRoute(async (req, res) => {
 app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
   const result = await pool.query(
     `SELECT u.id, u.full_name, u.phone, u.role, u.status, u.chamber_id, u.avatar_url,
-            cp.verification_status, cp.verification_note, cp.membership_status, cp.chamber_id AS consultant_chamber_id, c.name AS consultant_chamber_name, cp.registration_number, cp.region,
+            cp.verification_status, cp.verification_note, cp.membership_status, cp.chamber_id AS consultant_chamber_id, c.name AS consultant_chamber_name, cp.registration_number, cp.city, cp.region,
             cp.experience_years, cp.specialties, cp.bio, cp.office_address, cp.service_id_number, cp.public_status,
             cp.membership_accepted_at, cp.membership_certificate_document_id, cp.advocate_license_number, cp.advocate_license_issued_at
      FROM users u LEFT JOIN consultant_profiles cp ON cp.user_id = u.id
@@ -229,7 +229,7 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
   const result = await pool.query(
-    `SELECT u.id, u.full_name, u.phone, u.avatar_url, u.role AS professional_role, cp.region, cp.experience_years, cp.specialties, cp.bio,
+    `SELECT u.id, u.full_name, u.phone, u.avatar_url, u.role AS professional_role, cp.city, cp.region, cp.experience_years, cp.specialties, cp.bio,
             cp.registration_number, cp.membership_status, cp.verification_status, cp.office_address, cp.service_id_number, cp.public_status,
             cp.membership_accepted_at, cp.membership_certificate_document_id, cp.advocate_license_number, cp.advocate_license_issued_at, c.name AS chamber_name,
             COALESCE(rv.review_count,0)::int AS review_count,
@@ -242,7 +242,7 @@ app.get('/api/consultants', asyncRoute(async (_req, res) => {
        FROM service_reviews WHERE subject_id = u.id
      ) rv ON TRUE
      WHERE u.status = 'ACTIVE' AND u.role IN ('CONSULTANT','ADVOCATE')
-     ORDER BY average_rating DESC, review_count DESC, u.full_name`
+     ORDER BY COALESCE(NULLIF(BTRIM(cp.city),''), NULLIF(BTRIM(cp.region),''), 'Город не указан'), u.full_name`
   );
   res.json({ consultants: result.rows });
 }));
@@ -656,14 +656,15 @@ app.put('/api/consultants/me', requireAuth, requireRole('CONSULTANT','ADVOCATE')
        advocate_license_number = COALESCE($10, advocate_license_number),
        advocate_license_issued_at = COALESCE($11::date, advocate_license_issued_at),
        public_status = COALESCE($9, public_status),
+       city = COALESCE($12, city),
        updated_at = NOW()
      WHERE user_id = $1
-     RETURNING user_id, registration_number, region, experience_years, specialties, bio, office_address,
+     RETURNING user_id, registration_number, city, region, experience_years, specialties, bio, office_address,
                service_id_number, advocate_license_number, advocate_license_issued_at, public_status, membership_accepted_at, membership_certificate_document_id, verification_status, verification_note`,
     [req.user.id, data.registrationNumber ?? null, data.region ?? null,
       data.experienceYears ?? null, data.specialties ?? null, data.bio ?? null,
       data.officeAddress ?? null, data.serviceIdNumber ?? null, data.publicStatus ?? null,
-      data.advocateLicenseNumber ?? null, data.advocateLicenseIssuedAt ?? null]
+      data.advocateLicenseNumber ?? null, data.advocateLicenseIssuedAt ?? null, data.city ?? null]
   );
   await audit(req.user.id, 'CONSULTANT_PROFILE_UPDATED', 'CONSULTANT', req.user.id);
   res.json({ profile: result.rows[0], message: 'Изменения профиля сохранены.' });
