@@ -306,7 +306,7 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(unacceptedRequest.status, 201);
   const unacceptedId = unacceptedRequest.body.request.id;
   const removedByProfessional = await api('/api/requests/' + unacceptedId, 'DELETE', undefined, consultantToken);
-  assert.equal(removedByProfessional.status, 404);
+  assert.equal(removedByProfessional.status, 403);
   const removedRequest = await api('/api/requests/' + unacceptedId, 'DELETE', undefined, clientToken);
   assert.equal(removedRequest.status, 200);
   const clientRequestsAfterRemove = await api('/api/requests', 'GET', undefined, clientToken);
