@@ -26,6 +26,7 @@ export const loginSchema = z.object({ phone, password: z.string().min(1).max(100
 
 export const profileSchema = z.object({
   registrationNumber: z.string().trim().max(100).optional(),
+  city: z.string().trim().max(120).optional(),
   region: z.string().trim().max(160).optional(),
   experienceYears: z.number().int().min(0).max(60).optional(),
   specialties: z.array(z.string().trim().min(2).max(80)).max(20).optional(),
