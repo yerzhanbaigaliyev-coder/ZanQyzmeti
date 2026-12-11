@@ -23,6 +23,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1163,6 +1164,24 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             onError = ::notifyError
                         )
                     },
+                    onAttach = { name, mime, base64 ->
+                        ApiClient.call(
+                            "POST", "/api/direct-chats/${conversation.optString("id")}/messages/attachment",
+                            JSONObject().put("name", name).put("mimeType", mime).put("base64", base64),
+                            onSuccess = { response ->
+                                response.optJSONObject("message")?.let { directChatMessages = directChatMessages + it }
+                                ApiClient.call("GET", "/api/messages/unread-count",
+                                    onSuccess = { unreadMessageCount = it.optInt("total", 0) }, onError = {})
+                            },
+                            onError = ::notifyError
+                        )
+                    },
+                    onDeleteAttachment = { id ->
+                        ApiClient.call("DELETE", "/api/direct-chat-attachments/$id", JSONObject(),
+                            onSuccess = { directChatMessages = directChatMessages.filterNot { it.optString("attachment_id") == id }; statusText = it.optString("message") },
+                            onError = ::notifyError
+                        )
+                    },
                     onDismiss = { directChat = null }
                 )
             }
@@ -1471,138 +1490,174 @@ private fun AssistantScreen(
 ) {
     val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
+    val messageListState = rememberLazyListState()
+    LaunchedEffect(messages.size, busy) {
+        if (messages.isNotEmpty()) messageListState.animateScrollToItem(messages.lastIndex)
+    }
     Column(
-        Modifier.fillMaxSize().background(Pale).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        Modifier.fillMaxSize().background(Pale).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("БЕСПЛАТНАЯ ПОМОЩЬ", color = Color.White.copy(alpha = .72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text("Бесплатный помощник", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-                Text("Опишите свою ситуацию и задайте вопрос. Справочная помощь доступна без оплаты для пользователя.", color = Color.White.copy(alpha = .86f), fontSize = 11.sp)
-            }
-        }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("История вопросов", color = Navy, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onNewConversation) { Text("＋ Новый диалог", color = Red) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Бесплатный помощник", color = Navy, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Справочная помощь по правовым вопросам", color = Color.Gray, fontSize = 10.sp)
+            }
+            Surface(color = Color(0xFFE2F4E8), shape = RoundedCornerShape(50)) {
+                Row(
+                    Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(Modifier.size(7.dp).background(Color(0xFF16804A), RoundedCornerShape(50)))
+                    Text("Бесплатно", color = Color(0xFF167447), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            TextButton(onClick = onNewConversation, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                Text("＋ Новый", color = Red, fontSize = 11.sp)
+            }
         }
         if (conversations.isNotEmpty()) {
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = 86.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                items(conversations, key = { it.optString("id") }) { item ->
+                conversations.forEach { item ->
                     val id = item.optString("id")
                     val selected = id == conversationId
-                    Row(
-                        Modifier.fillMaxWidth().background(if (selected) SoftBlue else Color.Transparent, RoundedCornerShape(12.dp)),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = if (selected) SoftBlue else Color.White,
+                        shape = RoundedCornerShape(18.dp)
                     ) {
-                        TextButton(
-                            onClick = { onOpenConversation(id) },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.textButtonColors(contentColor = if (selected) Blue else Color.DarkGray)
-                        ) {
-                            Text(item.optString("title", "Консультация"), maxLines = 1)
-                        }
-                        IconButton(onClick = { onDeleteConversation(id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить диалог", tint = Red)
-                        }
-                    }
-                }
-            }
-        }
-        LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            if (messages.isEmpty()) {
-                item {
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Опишите вашу ситуацию", color = Navy, fontWeight = FontWeight.Bold)
-                            Text("Например: что произошло, когда, какие документы уже есть и какого результата вы ожидаете. Не указывайте пароли, SMS-коды, данные карт и лишние персональные сведения.", color = Color.Gray, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-            items(messages, key = { it.optString("id") }) { message ->
-                val assistant = message.optString("role") == "ASSISTANT"
-                Column(
-                    Modifier.fillMaxWidth(if (assistant) 1f else .92f)
-                        .wrapContentWidth(if (assistant) Alignment.Start else Alignment.End)
-                        .background(if (assistant) Color.White else SoftBlue, RoundedCornerShape(16.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(if (assistant) "Помощник" else "Вы", color = if (assistant) Blue else Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                    Text(message.optString("content"), color = Color.DarkGray, fontSize = 13.sp, lineHeight = 18.sp)
-                    if (assistant) {
-                        val sources = message.optJSONArray("citations").objects()
-                        if (sources.isNotEmpty()) {
-                            Text("Источники для проверки", color = Navy, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            sources.forEachIndexed { index, source ->
-                                TextButton(
-                                    onClick = {
-                                        val sourceUrl = source.optString("url")
-                                        if (sourceUrl.startsWith("https://")) {
-                                            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sourceUrl))) }
-                                            catch (_: Exception) { }
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
-                                ) {
-                                    Text(
-                                        "${index + 1}. " + source.optString("title", "Официальный источник"),
-                                        fontSize = 10.sp, maxLines = 2, color = Blue
-                                    )
-                                }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { if (!selected) onOpenConversation(id) },
+                                contentPadding = PaddingValues(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp)
+                            ) {
+                                Text(
+                                    item.optString("title", "Консультация"),
+                                    color = if (selected) Blue else Color.DarkGray,
+                                    maxLines = 1,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            IconButton(onClick = { onDeleteConversation(id) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = "Удалить диалог", tint = Red, modifier = Modifier.size(15.dp))
                             }
                         }
-                        if (message.optString("model").isNotBlank()) {
-                            Text("Автоматизированный справочный ответ", color = Color.Gray, fontSize = 9.sp)
-                        }
                     }
                 }
             }
-            if (busy) item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Готовим ответ…", color = Blue, fontSize = 11.sp)
+        }
+        Surface(
+            Modifier.weight(1f).fillMaxWidth(),
+            color = Color(0xFFECE5DD),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            LazyColumn(
+                state = messageListState,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(vertical = 3.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (messages.isEmpty()) {
+                    item {
+                        Column(
+                            Modifier.fillMaxWidth(.94f)
+                                .background(Color.White, RoundedCornerShape(16.dp))
+                                .padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text("Здравствуйте! Чем могу помочь?", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(
+                                "Опишите ситуацию обычными словами: что произошло, когда и какого результата вы ожидаете. Можно задавать уточняющие вопросы в этом же чате.",
+                                color = Color.DarkGray, fontSize = 12.sp, lineHeight = 17.sp
+                            )
+                            Text(
+                                "Не отправляйте пароли, SMS-коды, данные банковских карт и лишние персональные сведения.",
+                                color = Color.Gray, fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+                items(messages, key = { it.optString("id") }) { message ->
+                    val assistant = message.optString("role") == "ASSISTANT"
+                    Column(
+                        Modifier.fillMaxWidth(if (assistant) 1f else .94f)
+                            .wrapContentWidth(if (assistant) Alignment.Start else Alignment.End)
+                            .background(if (assistant) Color.White else Color(0xFFD9FDD3), RoundedCornerShape(16.dp))
+                            .padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(if (assistant) "Помощник" else "Вы",
+                            color = if (assistant) Blue else Color(0xFF167447),
+                            fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text(message.optString("content"), color = Color.DarkGray, fontSize = 13.sp, lineHeight = 18.sp)
+                        if (assistant) {
+                            val sources = message.optJSONArray("citations").objects()
+                            if (sources.isNotEmpty()) {
+                                Text("Источники для проверки", color = Navy, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                sources.forEachIndexed { index, source ->
+                                    TextButton(
+                                        onClick = {
+                                            val sourceUrl = source.optString("url")
+                                            if (sourceUrl.startsWith("https://")) {
+                                                try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sourceUrl))) }
+                                                catch (_: Exception) { }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("\${index + 1}. " + source.optString("title", "Официальный источник"), fontSize = 10.sp, maxLines = 2, color = Blue)
+                                    }
+                                }
+                            }
+                            if (message.optString("model").isNotBlank()) {
+                                Text("Автоматизированный справочный ответ", color = Color.Gray, fontSize = 9.sp)
+                            }
+                        }
+                    }
+                }
+                if (busy) item {
+                    Row(
+                        Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(14.dp)).padding(11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Готовим ответ…", color = Blue, fontSize = 11.sp)
+                    }
                 }
             }
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it.take(8000) },
-                placeholder = { Text("Напишите вопрос…") },
-                modifier = Modifier.weight(1f),
-                maxLines = 5,
-                shape = RoundedCornerShape(16.dp)
+                value = draft, onValueChange = { draft = it.take(8000) },
+                placeholder = { Text("Напишите сообщение…") },
+                modifier = Modifier.weight(1f), maxLines = 4, shape = RoundedCornerShape(22.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color(0xFF128C7E),
+                    focusedLabelColor = Color(0xFF128C7E)
+                )
             )
             Button(
                 onClick = {
                     val text = draft.trim()
-                    if (text.length >= 3 && !busy) {
-                        onAsk(text)
-                        draft = ""
-                    }
+                    if (text.length >= 3 && !busy) { onAsk(text); draft = "" }
                 },
                 enabled = draft.trim().length >= 3 && !busy,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Red)
-            ) { Text("Отправить") }
+                shape = RoundedCornerShape(50),
+                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 13.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF128C4A))
+            ) { Text("➤", fontSize = 18.sp, color = Color.White) }
         }
         Text(
-            "Бесплатный помощник использует типовые сценарии и базу знаний, а не искусственный интеллект. Ответ справочный и не заменяет заключение адвоката. Проверяйте актуальность закона и не отправляйте открытые персональные данные.",
-            color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
+            "Ответ справочный, не является юридическим заключением. Проверяйте актуальность законодательства.",
+            color = Color.Gray, fontSize = 9.sp, lineHeight = 12.sp
         )
     }
 }
-
 @Composable
 private fun KnowledgeScreen(
     articles: List<JSONObject>,
@@ -2831,7 +2886,7 @@ private fun ProfileScreen(
     var region by remember(user) { mutableStateOf(user.optString("region").takeUnless { it == "null" } ?: "") }
     var experience by remember(user) { mutableStateOf(user.optString("experience_years").takeUnless { it == "null" } ?: "0") }
     var specialties by remember(user) { mutableStateOf(user.optJSONArray("specialties")?.let { arr -> (0 until arr.length()).joinToString(", ") { arr.optString(it) } } ?: "") }
-    var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" } ?: "") }
+    var bio by remember(user) { mutableStateOf(user.optString("bio").takeUnless { it == "null" }?.take(1200) ?: "") }
     var officeAddress by remember(user) { mutableStateOf(user.optString("office_address").takeUnless { it == "null" } ?: "") }
     var serviceIdNumber by remember(user) { mutableStateOf(user.optString("service_id_number").takeUnless { it == "null" } ?: "") }
     var advocateLicenseNumber by remember(user) { mutableStateOf(user.optString("advocate_license_number").takeUnless { it == "null" } ?: "") }
@@ -3003,15 +3058,55 @@ private fun ProfileScreen(
                 OutlinedTextField(region, { region = it }, label = { Text("Регион") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(experience, { experience = it.filter(Char::isDigit) }, label = { Text("Стаж, лет") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(specialties, { specialties = it }, label = { Text("Специализации через запятую") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(bio, { bio = it }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
+                OutlinedTextField(bio, { bio = it.take(1200) }, label = { Text("О себе") }, modifier = Modifier.fillMaxWidth().heightIn(max = 132.dp), minLines = 3, maxLines = 5)
                 OutlinedTextField(officeAddress, { officeAddress = it }, label = { Text("Адрес офиса") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(serviceIdNumber, { serviceIdNumber = it }, label = { Text("Номер удостоверения") }, modifier = Modifier.fillMaxWidth())
                 Text("Статус, который увидят все пользователи", color = Navy, fontWeight = FontWeight.Medium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
                     FilterChip(selected = publicStatus == "AVAILABLE", onClick = { publicStatus = "AVAILABLE" }, label = { Text("Доступен для заказов") })
                     FilterChip(selected = publicStatus == "BUSY", onClick = { publicStatus = "BUSY" }, label = { Text("Временно занят") })
                     FilterChip(selected = publicStatus == "UNAVAILABLE", onClick = { publicStatus = "UNAVAILABLE" }, label = { Text("Не принимаю заказы") })
                 }
+                val availabilityMessage = when (publicStatus) {
+                    "BUSY" -> "Временно заняты. Пользователи увидят этот статус в вашем открытом профиле. Вы сможете изменить его, когда снова будете готовы принимать обращения."
+                    "UNAVAILABLE" -> "Сейчас новые заказы не принимаете. Статус будет виден посетителям профиля и не отменяет уже принятые обязательства."
+                    else -> "Готовы рассматривать новые обращения. Клиенты увидят, что вы доступны для заказов, и смогут написать вам."
+                }
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = when (publicStatus) {
+                            "BUSY" -> Color(0xFFFFF4DE)
+                            "UNAVAILABLE" -> Color(0xFFFFE8E8)
+                            else -> Color(0xFFE3F5E9)
+                        }
+                    ),
+                    shape = RoundedCornerShape(13.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            Modifier.size(9.dp).background(
+                                when (publicStatus) {
+                                    "BUSY" -> Color(0xFFC28A21)
+                                    "UNAVAILABLE" -> Red
+                                    else -> Color(0xFF16804A)
+                                },
+                                RoundedCornerShape(50)
+                            )
+                        )
+                        Text(availabilityMessage, color = Navy, fontSize = 11.sp, lineHeight = 15.sp)
+                    }
+                }
+                Text(
+                    "Статус можно менять в любое время. Он показывается в публичной карточке и помогает клиенту понять, удобно ли сейчас обращаться к специалисту.",
+                    color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
+                )
                 Button(
                     onClick = {
                         val array = JSONArray()
@@ -3170,13 +3265,17 @@ private fun CreateRequestDialog(onDismiss: () -> Unit, onSubmit: (JSONObject) ->
         onDismissRequest = onDismiss,
         title = { Text("Создание заявки") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                OutlinedTextField(title, { title = it }, label = { Text("Кратко опишите задачу") }, singleLine = true)
-                OutlinedTextField(category, { category = it }, label = { Text("Категория") }, singleLine = true)
-                OutlinedTextField(description, { description = it }, label = { Text("Описание задачи (не менее 30 символов)") }, minLines = 3)
-                OutlinedTextField(min, { min = it.filter(Char::isDigit) }, label = { Text("Минимальная цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("Максимальная цена, ₸") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(region, { region = it }, label = { Text("Город/регион") }, singleLine = true)
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 430.dp).imePadding().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                OutlinedTextField(title, { title = it }, label = { Text("Кратко опишите задачу") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(category, { category = it }, label = { Text("Категория") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(description, { description = it }, label = { Text("Описание задачи (не менее 30 символов)") }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 5)
+                OutlinedTextField(min, { min = it.filter(Char::isDigit) }, label = { Text("Минимальная цена, ₸") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                OutlinedTextField(max, { max = it.filter(Char::isDigit) }, label = { Text("Максимальная цена, ₸") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                OutlinedTextField(region, { region = it }, label = { Text("Город/регион") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Text("Прокрутите форму вверх или вниз, чтобы заполнить все поля. Бюджет можно не указывать.", color = Color.Gray, fontSize = 10.sp)
             }
         },
         confirmButton = {
@@ -3923,10 +4022,32 @@ private fun DirectChatDialog(
     messages: List<JSONObject>,
     onRefresh: () -> Unit,
     onSend: (String) -> Unit,
+    onAttach: (String,String,String) -> Unit,
+    onDeleteAttachment: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var draft by remember(conversation.optString("id")) { mutableStateOf("") }
+    val context = LocalContext.current
     val messageListState = rememberLazyListState()
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) try {
+            val mime = context.contentResolver.getType(uri)?.lowercase(Locale.ROOT) ?: "application/pdf"
+            val normalized = when (mime) {
+                "image/jpg", "image/pjpeg" -> "image/jpeg"
+                else -> mime
+            }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+            if (normalized !in listOf("application/pdf", "image/jpeg", "image/png")) {
+                android.widget.Toast.makeText(context, "Поддерживаются файлы PDF, JPG и PNG.", android.widget.Toast.LENGTH_LONG).show()
+            } else if (bytes.isEmpty() || bytes.size > 6 * 1024 * 1024) {
+                android.widget.Toast.makeText(context, "Файл пустой или превышает допустимый размер 6 МБ.", android.widget.Toast.LENGTH_LONG).show()
+            } else {
+                onAttach(uri.lastPathSegment?.substringAfterLast('/') ?: "Вложение", normalized, Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(context, "Не удалось открыть выбранный файл.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) messageListState.animateScrollToItem(messages.lastIndex)
     }
@@ -3943,8 +4064,7 @@ private fun DirectChatDialog(
                             "ADVOCATE" -> "Адвокат"
                             else -> "Юридический консультант"
                         } + (conversation.optString("chamber_name").takeIf { it.isNotBlank() && it != "null" }?.let { " · " + it } ?: ""),
-                        color = Blue,
-                        fontSize = 10.sp
+                        color = Blue, fontSize = 10.sp
                     )
                 }
                 IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, contentDescription = "Обновить", tint = Blue) }
@@ -3966,10 +4086,33 @@ private fun DirectChatDialog(
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         items(messages, key = { it.optString("id") }) { message ->
-                            WhatsAppMessageBubble(
-                                message = message,
-                                own = message.optString("sender_id") == user.optString("id")
-                            )
+                            val own = message.optString("sender_id") == user.optString("id")
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                WhatsAppMessageBubble(message = message, own = own)
+                                if (message.optString("attachment_url").startsWith("https://")) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (own) Arrangement.End else Arrangement.Start,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(message.optString("attachment_url")))) }
+                                                catch (_: Exception) { }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+                                        ) {
+                                            Text("Открыть файл: " + message.optString("attachment_name"), fontSize = 11.sp)
+                                        }
+                                        if (own) {
+                                            TextButton(
+                                                onClick = { onDeleteAttachment(message.optString("attachment_id")) },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                            ) { Text("Удалить", color = Red, fontSize = 10.sp) }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3978,9 +4121,13 @@ private fun DirectChatDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    OutlinedButton(
+                        onClick = { attachmentPicker.launch(arrayOf("application/pdf", "image/jpeg", "image/png")) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        shape = RoundedCornerShape(50.dp)
+                    ) { Text("＋ Файл", fontSize = 11.sp) }
                     OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
+                        value = draft, onValueChange = { draft = it },
                         placeholder = { Text("Сообщение…") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(22.dp),
@@ -3993,21 +4140,18 @@ private fun DirectChatDialog(
                     Button(
                         onClick = {
                             val value = draft.trim()
-                            if (value.isNotEmpty()) {
-                                onSend(value)
-                                draft = ""
-                            }
+                            if (value.isNotEmpty()) { onSend(value); draft = "" }
                         },
                         enabled = draft.trim().isNotEmpty(),
-                        shape = RoundedCornerShape(50),
+                        shape = RoundedCornerShape(50.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF128C4A)),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                     ) { Text("➤", fontSize = 18.sp, color = Color.White) }
                 }
+                Text("PDF, JPG или PNG · до 6 МБ. Файлы видны только участникам этой переписки.", color = Color.Gray, fontSize = 9.sp)
             }
         },
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } }
     )
 }
-
