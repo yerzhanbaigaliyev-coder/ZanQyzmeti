@@ -40,12 +40,12 @@ function wordShell(title, body) {
 }
 
 function markdownBody(source) {
-  const lines = source.split(/\\r?\\n/);
+  const lines = source.split(/\r?\n/);
   const output = [];
   let paragraph = [];
   let list = [];
 
-  const inline = (value) => value.replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>');
+  const inline = (value) => value.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   const flushParagraph = () => {
     if (paragraph.length) output.push('<p>' + inline(paragraph.join(' ')) + '</p>');
     paragraph = [];
@@ -78,7 +78,7 @@ function markdownBody(source) {
   }
   flushParagraph();
   flushList();
-  return output.join('\\n');
+  return output.join('\n');
 }
 
 function fillAgreementTemplate(agreement) {
@@ -97,7 +97,7 @@ function fillAgreementTemplate(agreement) {
     CHAMBER_NAME: agreement.chamber_name || 'Не указана',
     CONSULTANT_CONTACT: agreement.consultant_phone || 'Не указан',
     WORK_LIST: workHtml,
-    CLIENT_REQUIREMENTS: escapeHtml(agreement.client_requirements || 'Не указаны').replace(/\\r?\\n/g, '<br/>'),
+    CLIENT_REQUIREMENTS: escapeHtml(agreement.client_requirements || 'Не указаны').replace(/\r?\n/g, '<br/>'),
     START_DATE: dateText(agreement.start_at),
     DEADLINE: dateText(agreement.deadline_at),
     AMOUNT: moneyText(agreement.amount),
@@ -110,9 +110,9 @@ function fillAgreementTemplate(agreement) {
   };
 
   const tokens = [];
-  const protectedTemplate = agreementTemplate.replace(/\\{\\{([A-Z_]+)\\}\\}/g, (_match, key) => {
+  const protectedTemplate = agreementTemplate.replace(/\{\{([A-Z_]+)\}\}/g, (_match, key) => {
     const token = 'ZANQYZMETIDOC' + tokens.length + 'END';
-    tokens.push([token, values[key] ?? '—']);
+    tokens.push([token, ['WORK_LIST','CLIENT_REQUIREMENTS'].includes(key) ? (values[key] ?? '—') : escapeHtml(values[key] ?? '—')]);
     return token;
   });
   let safeTemplate = escapeHtml(protectedTemplate);
@@ -122,7 +122,7 @@ function fillAgreementTemplate(agreement) {
 
 export function createAgreementWordHtml(agreement) {
   const additionalTerms = agreement.additional_terms
-    ? '<h2>Дополнительные условия</h2><p>' + escapeHtml(agreement.additional_terms).replace(/\\r?\\n/g, '<br/>') + '</p>'
+    ? '<h2>Дополнительные условия</h2><p>' + escapeHtml(agreement.additional_terms).replace(/\r?\n/g, '<br/>') + '</p>'
     : '';
   const verification = '<h2>Сведения об электронном согласовании</h2><p>Заказчик: ' +
     escapeHtml(agreement.client_full_name) + ' (' + escapeHtml(agreement.client_phone) +
@@ -156,7 +156,7 @@ export function createServiceActWordHtml(agreement, completion) {
     '<h2>2. Выполненные услуги</h2>' +
     '<p>По договору оказаны следующие услуги:</p>' + workHtml +
     '<p><strong>Комментарий о выполнении:</strong> ' +
-    escapeHtml(completion.completion_note || 'Дополнительный комментарий не указан.').replace(/\\r?\\n/g, '<br/>') + '</p>' +
+    escapeHtml(completion.completion_note || 'Дополнительный комментарий не указан.').replace(/\r?\n/g, '<br/>') + '</p>' +
     '<h2>3. Стоимость и расчёты</h2>' +
     '<p>Стоимость услуг по договору: ' + escapeHtml(moneyText(agreement.amount)) +
     ' тенге. Способ оплаты: ' + escapeHtml(paymentMethodText(agreement.payment_method)) +
