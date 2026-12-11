@@ -15,6 +15,7 @@ import { config } from './config.js';
 import { saveProfileDocument, createDocumentSignedUrl, deleteStoredDocument } from './documentStorage.js';
 import { sendPushToUser } from './firebasePush.js';
 import { createFreedomPayCheckout, createProviderOrderId, getFreedomPayPaymentStatus, verifyFreedomPaySignature, parseFreedomPayXml, paymentResultXml, freedomPayEnabled } from './freedomPay.js';
+import { createAgreementWordHtml, createServiceActWordHtml } from './serviceDocuments.js';
 
 const app = express();
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -1182,7 +1183,7 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
        LEFT JOIN LATERAL (SELECT id,status FROM service_payments WHERE request_id=r.id ORDER BY created_at DESC LIMIT 1) latest_payment ON TRUE
        LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
-       WHERE r.client_id = $1 ORDER BY r.created_at DESC`,
+       WHERE r.client_id = $1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC`,
       [req.user.id]
     );
     return res.json({ requests: result.rows });
@@ -1206,7 +1207,7 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
        LEFT JOIN LATERAL (SELECT id,status FROM service_payments WHERE request_id=r.id ORDER BY created_at DESC LIMIT 1) latest_payment ON TRUE
        LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
-       WHERE r.status = 'OPEN' OR (r.status IN ('ASSIGNED','CLOSED') AND r.assigned_consultant_id = $1)
+       WHERE r.deleted_at IS NULL AND (r.status = 'OPEN' OR (r.status IN ('ASSIGNED','CLOSED','CANCELLED') AND r.assigned_consultant_id = $1))
        ORDER BY r.created_at DESC LIMIT 100`,
       [req.user.id]
     );
@@ -1216,7 +1217,7 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/requests/:id', requireAuth, asyncRoute(async (req, res) => {
-  const result = await pool.query('SELECT * FROM service_requests WHERE id = $1', [req.params.id]);
+  const result = await pool.query('SELECT * FROM service_requests WHERE id = $1 AND deleted_at IS NULL', [req.params.id]);
   const item = result.rows[0];
   if (!item) return res.status(404).json({ error: 'NOT_FOUND', message: 'Заявка не найдена.' });
   const allowed = req.user.role === 'ADMIN' ||
@@ -1224,6 +1225,125 @@ app.get('/api/requests/:id', requireAuth, asyncRoute(async (req, res) => {
     (['CONSULTANT','ADVOCATE'].includes(req.user.role) && item.status === 'OPEN');
   if (!allowed) return res.status(403).json({ error: 'FORBIDDEN', message: 'Нет доступа к этой заявке.' });
   res.json({ request: item });
+}));
+
+
+/* Client request lifecycle: hide unaccepted requests or cancel assigned requests before the agreement is active. */
+app.delete('/api/requests/:id', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  const result = await inTransaction(async (client) => {
+    const found = await client.query(
+      \`SELECT r.*, sa.id AS agreement_id, sa.status AS agreement_status
+       FROM service_requests r
+       LEFT JOIN service_agreements sa ON sa.request_id = r.id
+       WHERE r.id = $1
+       FOR UPDATE OF r\`,
+      [req.params.id]
+    );
+    const row = found.rows[0];
+    if (!row || row.client_id !== req.user.id) return { error: 'NOT_FOUND' };
+    if (row.deleted_at) return { error: 'ALREADY_DELETED' };
+    const accepted = await client.query(
+      "SELECT COUNT(*)::int AS count FROM proposals WHERE request_id = $1 AND status = 'ACCEPTED'",
+      [row.id]
+    );
+    if (row.status !== 'OPEN' || row.assigned_consultant_id || row.agreement_id || accepted.rows[0].count > 0) {
+      return { error: 'REQUEST_ALREADY_ACCEPTED' };
+    }
+    await client.query(
+      \`UPDATE service_requests
+       SET status = 'CANCELLED', deleted_at = NOW(), cancelled_at = NOW(),
+           cancellation_reason = 'Удалена клиентом до принятия исполнителем', updated_at = NOW()
+       WHERE id = $1\`,
+      [row.id]
+    );
+    await client.query(
+      "UPDATE proposals SET status = 'WITHDRAWN', updated_at = NOW() WHERE request_id = $1 AND status = 'PENDING'",
+      [row.id]
+    );
+    await client.query(
+      \`INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
+       VALUES($1,$2,'DELETED','Заявка удалена','Клиент удалил заявку до принятия отклика исполнителем.')\`,
+      [row.id, req.user.id]
+    );
+    return { id: row.id };
+  });
+  if (result.error) {
+    const status = result.error === 'NOT_FOUND' ? 404 : 409;
+    return res.status(status).json({
+      error: result.error,
+      message: result.error === 'REQUEST_ALREADY_ACCEPTED'
+        ? 'Заявку уже приняли в работу. Используйте закрытие заявки до согласования договора.'
+        : 'Заявка не найдена или уже удалена.'
+    });
+  }
+  await audit(req.user.id, 'REQUEST_DELETED_BEFORE_ACCEPTANCE', 'SERVICE_REQUEST', result.id);
+  res.json({ message: 'Заявка удалена из вашего списка.', requestId: result.id });
+}));
+
+app.patch('/api/requests/:id/cancel', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : 'Отсутствие необходимости';
+  if (reason.length < 5 || reason.length > 1000) {
+    return res.status(400).json({ error: 'INVALID_CANCELLATION_REASON', message: 'Укажите причину закрытия от 5 до 1000 символов.' });
+  }
+  const result = await inTransaction(async (client) => {
+    const found = await client.query(
+      \`SELECT r.id, r.client_id, r.assigned_consultant_id, r.status, r.deleted_at,
+              sa.id AS agreement_id, sa.status AS agreement_status,
+              sa.client_accepted_at, sa.consultant_accepted_at
+       FROM service_requests r
+       LEFT JOIN service_agreements sa ON sa.request_id = r.id
+       WHERE r.id = $1
+       FOR UPDATE OF r\`,
+      [req.params.id]
+    );
+    const row = found.rows[0];
+    if (!row || row.client_id !== req.user.id || row.deleted_at) return { error: 'NOT_FOUND' };
+    if (row.status !== 'ASSIGNED' || !row.assigned_consultant_id) return { error: 'REQUEST_NOT_ASSIGNED' };
+    const bothAccepted = Boolean(row.client_accepted_at && row.consultant_accepted_at);
+    if (bothAccepted || ['ACTIVE', 'COMPLETION_PENDING', 'COMPLETED'].includes(row.agreement_status)) {
+      return { error: 'AGREEMENT_ALREADY_ACTIVE' };
+    }
+    if (row.agreement_status && !['DRAFT', 'PENDING_ACCEPTANCE', 'CANCELLED'].includes(row.agreement_status)) {
+      return { error: 'AGREEMENT_CANNOT_BE_CANCELLED' };
+    }
+    if (row.agreement_id) {
+      await client.query(
+        "UPDATE service_agreements SET status = 'CANCELLED', updated_at = NOW() WHERE id = $1 AND status IN ('DRAFT','PENDING_ACCEPTANCE')",
+        [row.agreement_id]
+      );
+    }
+    await client.query(
+      \`UPDATE service_requests
+       SET status = 'CANCELLED', cancelled_at = NOW(), cancellation_reason = $2, updated_at = NOW()
+       WHERE id = $1\`,
+      [row.id, reason]
+    );
+    await client.query(
+      \`INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
+       VALUES($1,$2,'CANCELLED','Заявка закрыта клиентом',$3)\`,
+      [row.id, req.user.id, reason]
+    );
+    await client.query(
+      \`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       VALUES($1,'REQUEST_CANCELLED','Клиент закрыл заявку до согласования договора',$2,'SERVICE_REQUEST',$3)\`,
+      [row.assigned_consultant_id, reason.slice(0, 180), row.id]
+    );
+    return { id: row.id, consultantId: row.assigned_consultant_id };
+  });
+  if (result.error) {
+    const status = result.error === 'NOT_FOUND' ? 404 : 409;
+    const messages = {
+      REQUEST_NOT_ASSIGNED: 'Закрытие доступно после принятия заявки исполнителем.',
+      AGREEMENT_ALREADY_ACTIVE: 'Договор уже согласован обеими сторонами. Закрыть заявку как ненужную нельзя.',
+      AGREEMENT_CANNOT_BE_CANCELLED: 'Текущий этап договора не допускает такое закрытие.'
+    };
+    return res.status(status).json({
+      error: result.error,
+      message: messages[result.error] || 'Заявка не найдена или уже закрыта.'
+    });
+  }
+  await audit(req.user.id, 'REQUEST_CANCELLED_BEFORE_AGREEMENT', 'SERVICE_REQUEST', result.id, { reason });
+  res.json({ message: 'Заявка закрыта. Исполнитель получил уведомление.', requestId: result.id });
 }));
 
 app.post('/api/requests/:id/proposals', requireAuth, requireVerifiedConsultant, asyncRoute(async (req, res) => {
@@ -1812,6 +1932,80 @@ app.get('/api/agreements/:id', requireAuth, asyncRoute(async (req, res) => {
     return res.status(403).json({ error: 'FORBIDDEN' });
   }
   res.json({ agreement, template: 'Типовой договор оказания юридических услуг. Согласованные сторонами условия являются частью договора; перед запуском в промышленную эксплуатацию текст шаблона должен пройти юридическую проверку на соответствие законодательству Республики Казахстан.' });
+}));
+
+
+function sendWordDocument(res, html, fileName) {
+  res.status(200).set({
+    'Content-Type': 'application/msword; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="' + fileName + '"',
+    'Cache-Control': 'private, no-store, max-age=0'
+  }).send('\uFEFF' + html);
+}
+
+app.get('/api/agreements/:id/document', requireAuth, asyncRoute(async (req, res) => {
+  const found = await pool.query(
+    \`SELECT sa.*, r.title AS request_title, r.description AS request_description,
+            r.category AS request_category, r.region,
+            cu.full_name AS client_full_name, cu.phone AS client_phone,
+            su.full_name AS consultant_full_name, su.phone AS consultant_phone,
+            su.role AS consultant_role, cp.registration_number, ch.name AS chamber_name
+     FROM service_agreements sa
+     JOIN service_requests r ON r.id = sa.request_id
+     JOIN users cu ON cu.id = sa.client_id
+     JOIN users su ON su.id = sa.consultant_id
+     LEFT JOIN consultant_profiles cp ON cp.user_id = sa.consultant_id
+     LEFT JOIN chambers ch ON ch.id = cp.chamber_id
+     WHERE sa.id = $1\`,
+    [req.params.id]
+  );
+  const agreement = found.rows[0];
+  if (!agreement || ![agreement.client_id, agreement.consultant_id].includes(req.user.id)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Договор не найден или доступ запрещён.' });
+  }
+  if (!['ACTIVE', 'COMPLETION_PENDING', 'COMPLETED'].includes(agreement.status) ||
+      !agreement.client_accepted_at || !agreement.consultant_accepted_at) {
+    return res.status(409).json({ error: 'AGREEMENT_NOT_CONFIRMED', message: 'Скачать договор можно после подтверждения обеими сторонами.' });
+  }
+  const html = createAgreementWordHtml(agreement);
+  sendWordDocument(res, html, 'Dogovor-' + String(agreement.id).slice(0, 8) + '.doc');
+}));
+
+app.get('/api/agreements/:id/act', requireAuth, asyncRoute(async (req, res) => {
+  const found = await pool.query(
+    \`SELECT sa.*, r.title AS request_title, r.region,
+            cu.full_name AS client_full_name, cu.phone AS client_phone,
+            su.full_name AS consultant_full_name, su.phone AS consultant_phone,
+            cp.registration_number, ch.name AS chamber_name,
+            sc.id AS completion_id, sc.status AS completion_status,
+            sc.completion_note, sc.client_confirmed_at, sc.consultant_confirmed_at,
+            sc.updated_at AS completion_updated_at
+     FROM service_agreements sa
+     JOIN service_requests r ON r.id = sa.request_id
+     JOIN users cu ON cu.id = sa.client_id
+     JOIN users su ON su.id = sa.consultant_id
+     JOIN service_completions sc ON sc.agreement_id = sa.id
+     LEFT JOIN consultant_profiles cp ON cp.user_id = sa.consultant_id
+     LEFT JOIN chambers ch ON ch.id = cp.chamber_id
+     WHERE sa.id = $1\`,
+    [req.params.id]
+  );
+  const row = found.rows[0];
+  if (!row || ![row.client_id, row.consultant_id].includes(req.user.id)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Акт не найден или доступ запрещён.' });
+  }
+  if (row.completion_status !== 'CONFIRMED' || !row.client_confirmed_at || !row.consultant_confirmed_at) {
+    return res.status(409).json({ error: 'COMPLETION_NOT_CONFIRMED', message: 'Скачать акт можно после взаимного подтверждения завершения услуги.' });
+  }
+  const completion = {
+    id: row.completion_id,
+    completion_note: row.completion_note,
+    client_confirmed_at: row.client_confirmed_at,
+    consultant_confirmed_at: row.consultant_confirmed_at,
+    updated_at: row.completion_updated_at
+  };
+  const html = createServiceActWordHtml(row, completion);
+  sendWordDocument(res, html, 'Akt-uslug-' + String(row.completion_id).slice(0, 8) + '.doc');
 }));
 
 app.patch('/api/agreements/:id/accept', requireAuth, asyncRoute(async (req, res) => {
