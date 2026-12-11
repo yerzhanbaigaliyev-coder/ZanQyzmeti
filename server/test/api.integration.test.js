@@ -104,6 +104,19 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(publicCard.public_status, 'BUSY');
   assert.equal(publicCard.verification_status, 'PENDING');
 
+  // Ranking endpoint is grouped by legal practice area and is available even when no verified professional has enough data yet.
+  const emptyCivilRanking = await api('/api/rankings/professionals?category=CIVIL', 'GET', undefined, clientToken);
+  assert.equal(emptyCivilRanking.status, 200);
+  assert.equal(emptyCivilRanking.body.category.id, 'CIVIL');
+  assert.ok(Array.isArray(emptyCivilRanking.body.categories));
+  assert.ok(Array.isArray(emptyCivilRanking.body.rankings));
+  assert.equal(emptyCivilRanking.body.rankings.length, 0);
+  assert.ok(emptyCivilRanking.body.methodology.weights.some((item) => item.key === 'discipline'));
+
+  const invalidRankingCategory = await api('/api/rankings/professionals?category=UNKNOWN', 'GET', undefined, clientToken);
+  assert.equal(invalidRankingCategory.status, 400);
+  assert.equal(invalidRankingCategory.body.error, 'INVALID_RANKING_CATEGORY');
+
   // A client can start a private conversation from the professional directory.
   const openedDirectChat = await api('/api/direct-chats', 'POST', { consultantId }, clientToken);
   assert.equal(openedDirectChat.status, 201);
