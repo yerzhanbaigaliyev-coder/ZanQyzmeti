@@ -4,15 +4,18 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.content.res.Configuration
 import android.app.NotificationChannel
+import android.app.DownloadManager
 import android.app.NotificationManager
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.graphics.BitmapFactory
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
 import android.os.Handler
+import android.os.Environment
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -173,6 +176,40 @@ internal object ApiClient {
     }
     private val executor = Executors.newFixedThreadPool(3)
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun download(
+        context: Context,
+        path: String,
+        fileName: String,
+        onQueued: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val accessToken = token
+        if (accessToken.isNullOrBlank()) {
+            onError("Войдите в приложение, чтобы скачать документ.")
+            return
+        }
+        executor.execute {
+            try {
+                val manager = context.applicationContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val request = DownloadManager.Request(Uri.parse(BuildConfig.API_BASE_URL.trimEnd('/') + path)).apply {
+                    addRequestHeader("Authorization", "Bearer $accessToken")
+                    addRequestHeader("Accept", "application/msword")
+                    setTitle(fileName)
+                    setDescription("Документ будет сохранён в папку «Загрузки».")
+                    setMimeType("application/msword")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    setAllowedOverMetered(true)
+                    setAllowedOverRoaming(false)
+                }
+                manager.enqueue(request)
+                mainHandler.post { onQueued() }
+            } catch (error: Exception) {
+                mainHandler.post { onError(error.message ?: "Не удалось начать загрузку документа.") }
+            }
+        }
+    }
 
     fun call(
         method: String,
@@ -818,6 +855,35 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             onReview = { ratingAgreement = it },
                             onCreateAgreement = { agreementRequest = it },
                             onAcceptAgreement = { request -> ApiClient.call("PATCH", "/api/agreements/${request.optString("agreement_id")}/accept", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
+                            onDelete = { request ->
+                                ApiClient.call("DELETE", "/api/requests/${request.optString("id")}", onSuccess = {
+                                    statusText = it.optString("message", "Заявка удалена.")
+                                    reload()
+                                }, onError = ::notifyError)
+                            },
+                            onCancel = { request, reason ->
+                                ApiClient.call("PATCH", "/api/requests/${request.optString("id")}/cancel",
+                                    JSONObject().put("reason", reason), onSuccess = {
+                                        statusText = it.optString("message", "Заявка закрыта.")
+                                        reload()
+                                    }, onError = ::notifyError)
+                            },
+                            onDownloadAgreement = { request ->
+                                val suffix = request.optString("agreement_id").take(8)
+                                ApiClient.download(context,
+                                    "/api/agreements/${request.optString("agreement_id")}/document",
+                                    "Dogovor-$suffix.doc",
+                                    onQueued = { statusText = "Загрузка договора началась. Файл появится в папке «Загрузки»." },
+                                    onError = ::notifyError)
+                            },
+                            onDownloadAct = { request ->
+                                val suffix = request.optString("agreement_id").take(8)
+                                ApiClient.download(context,
+                                    "/api/agreements/${request.optString("agreement_id")}/act",
+                                    "Akt-uslug-$suffix.doc",
+                                    onQueued = { statusText = "Загрузка акта началась. Файл появится в папке «Загрузки»." },
+                                    onError = ::notifyError)
+                            },
                             onPay = { request ->
                                 ApiClient.call("POST", "/api/payments/requests/${request.optString("id")}/checkout", JSONObject(),
                                     onSuccess = { response ->
@@ -1918,10 +1984,17 @@ private fun RequestsScreen(
     onExtend: (JSONObject) -> Unit,
     onRespondExtension: (String,String) -> Unit,
     onTimeline: (JSONObject) -> Unit,
+    onDelete: (JSONObject) -> Unit,
+    onCancel: (JSONObject, String) -> Unit,
+    onDownloadAgreement: (JSONObject) -> Unit,
+    onDownloadAct: (JSONObject) -> Unit,
     busy: Boolean
 ) {
     val role = user.optString("role")
     var showHistory by remember { mutableStateOf(false) }
+    var deleteConfirmation by remember { mutableStateOf<JSONObject?>(null) }
+    var cancelConfirmation by remember { mutableStateOf<JSONObject?>(null) }
+    var cancelReason by remember { mutableStateOf("Отсутствие необходимости") }
     val isCompleted: (JSONObject) -> Boolean = { item ->
         item.optString("completion_status") == "CONFIRMED" ||
             item.optString("agreement_status") == "COMPLETED" ||
@@ -1994,11 +2067,50 @@ private fun RequestsScreen(
                         onConfirmCompletion = { onConfirmCompletion(item) },
                         onExtend = { onExtend(item) },
                         onRespondExtension = onRespondExtension,
-                        onTimeline = { onTimeline(item) }
+                        onTimeline = { onTimeline(item) },
+                        onDeleteRequest = { deleteConfirmation = item },
+                        onCancelRequest = { cancelConfirmation = item; cancelReason = "Отсутствие необходимости" },
+                        onDownloadAgreement = { onDownloadAgreement(item) },
+                        onDownloadAct = { onDownloadAct(item) }
                     )
                 }
             }
         }
+    }
+    deleteConfirmation?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmation = null },
+            title = { Text("Удалить заявку?") },
+            text = { Text("Заявка будет скрыта из вашего списка. Удаление доступно только до принятия заявки исполнителем.") },
+            confirmButton = {
+                Button(onClick = { onDelete(target); deleteConfirmation = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { deleteConfirmation = null }) { Text("Отмена") } }
+        )
+    }
+    cancelConfirmation?.let { target ->
+        AlertDialog(
+            onDismissRequest = { cancelConfirmation = null },
+            title = { Text("Закрыть принятую заявку?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Закрытие возможно, пока договор ещё не согласован обеими сторонами.")
+                    OutlinedTextField(
+                        value = cancelReason,
+                        onValueChange = { cancelReason = it.take(1000) },
+                        label = { Text("Причина закрытия") },
+                        minLines = 2
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onCancel(target, cancelReason.trim()); cancelConfirmation = null },
+                    enabled = cancelReason.trim().length >= 5,
+                    colors = ButtonDefaults.buttonColors(containerColor = Red)) { Text("Закрыть заявку") }
+            },
+            dismissButton = { TextButton(onClick = { cancelConfirmation = null }) { Text("Отмена") } }
+        )
     }
 }
 
@@ -2050,7 +2162,11 @@ private fun RequestCard(
     onConfirmCompletion: () -> Unit,
     onExtend: () -> Unit,
     onRespondExtension: (String,String) -> Unit,
-    onTimeline: () -> Unit
+    onTimeline: () -> Unit,
+    onDeleteRequest: () -> Unit,
+    onCancelRequest: () -> Unit,
+    onDownloadAgreement: () -> Unit,
+    onDownloadAct: () -> Unit
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -2079,7 +2195,31 @@ private fun RequestCard(
             Spacer(Modifier.height(6.dp))
             Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
             Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
+            if (item.optString("status") == "CANCELLED" && item.optString("cancellation_reason").isNotBlank()) {
+                Text("Причина закрытия: ${item.optString("cancellation_reason")}", color = Red, fontSize = 11.sp)
+            }
             Spacer(Modifier.height(10.dp))
+            if (item.optString("agreement_status") in listOf("ACTIVE", "COMPLETION_PENDING", "COMPLETED")) {
+                OutlinedButton(onClick = onDownloadAgreement, modifier = Modifier.fillMaxWidth()) {
+                    Text("Скачать согласованный договор")
+                }
+            }
+            if (item.optString("completion_status") == "CONFIRMED") {
+                OutlinedButton(onClick = onDownloadAct, modifier = Modifier.fillMaxWidth()) {
+                    Text("Скачать акт выполненных услуг")
+                }
+            }
+            if (role == "CLIENT" && item.optString("status") == "OPEN") {
+                TextButton(onClick = onDeleteRequest, modifier = Modifier.fillMaxWidth()) {
+                    Text("Удалить заявку", color = Red)
+                }
+            }
+            if (role == "CLIENT" && item.optString("status") == "ASSIGNED" &&
+                item.optString("agreement_status") in listOf("", "null", "DRAFT", "PENDING_ACCEPTANCE")) {
+                OutlinedButton(onClick = onCancelRequest, modifier = Modifier.fillMaxWidth()) {
+                    Text("Закрыть заявку — услуга больше не нужна", color = Red)
+                }
+            }
             if (item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 OutlinedButton(onClick=onTimeline,modifier=Modifier.fillMaxWidth()) { Text("Открыть электронный паспорт дела") }
             }
@@ -2112,8 +2252,11 @@ private fun RequestCard(
                 } else if (item.optString("completion_status") == "CONFIRMED") {
                     OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить клиента") }
                 }
+            } else if (role in listOf("CONSULTANT", "ADVOCATE") && item.optString("status") == "CANCELLED") {
+                Text("Заявка закрыта клиентом до согласования договора.", color = Red, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             } else if (role in listOf("CONSULTANT", "ADVOCATE")) {
-                Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(), enabled = !item.optBoolean("my_proposal")) {
+                Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(),
+                    enabled = item.optString("status") == "OPEN" && !item.optBoolean("my_proposal")) {
                     Text(if (item.optBoolean("my_proposal")) "Вы уже откликнулись" else "Предложить цену")
                 }
             } else {
