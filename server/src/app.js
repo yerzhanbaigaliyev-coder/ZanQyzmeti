@@ -342,8 +342,8 @@ app.post('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,re
 
 app.post('/api/direct-chats/:id/messages/attachment', requireAuth, asyncRoute(async (req,res) => {
   const membership=await pool.query(
-    \`SELECT id,participant_one_id,participant_two_id FROM direct_conversations
-     WHERE id=$1 AND (participant_one_id=$2 OR participant_two_id=$2)\`,
+    `SELECT id,participant_one_id,participant_two_id FROM direct_conversations
+     WHERE id=$1 AND (participant_one_id=$2 OR participant_two_id=$2)`,
     [req.params.id,req.user.id]
   );
   const conversation=membership.rows[0];
@@ -362,19 +362,19 @@ app.post('/api/direct-chats/:id/messages/attachment', requireAuth, asyncRoute(as
   });
   try {
     const message=await pool.query(
-      \`INSERT INTO direct_messages(conversation_id,sender_id,recipient_id,body)
-       VALUES($1,$2,$3,$4) RETURNING id,conversation_id,sender_id,recipient_id,body,created_at,read_at\`,
+      `INSERT INTO direct_messages(conversation_id,sender_id,recipient_id,body)
+       VALUES($1,$2,$3,$4) RETURNING id,conversation_id,sender_id,recipient_id,body,created_at,read_at`,
       [conversation.id,req.user.id,recipientId,'📎 '+saved.name]
     );
     const attachment=await pool.query(
-      \`INSERT INTO direct_message_attachments(direct_message_id,conversation_id,uploaded_by,file_name,mime_type,storage_path,size_bytes)
-       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,file_name,mime_type\`,
+      `INSERT INTO direct_message_attachments(direct_message_id,conversation_id,uploaded_by,file_name,mime_type,storage_path,size_bytes)
+       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,file_name,mime_type`,
       [message.rows[0].id,conversation.id,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes]
     );
     await pool.query('UPDATE direct_conversations SET updated_at=NOW() WHERE id=$1',[conversation.id]);
     await pool.query(
-      \`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
-       VALUES($1,'DIRECT_CHAT_MESSAGE','Файл в личном чате',$2,'DIRECT_CHAT',$3)\`,
+      `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       VALUES($1,'DIRECT_CHAT_MESSAGE','Файл в личном чате',$2,'DIRECT_CHAT',$3)`,
       [recipientId,saved.name,conversation.id]
     );
     await audit(req.user.id,'DIRECT_CHAT_ATTACHMENT_SENT','DIRECT_CHAT',conversation.id,{mimeType:saved.mimeType,sizeBytes:saved.sizeBytes});
@@ -395,10 +395,10 @@ app.post('/api/direct-chats/:id/messages/attachment', requireAuth, asyncRoute(as
 
 app.delete('/api/direct-chat-attachments/:id', requireAuth, asyncRoute(async (req,res) => {
   const found=await pool.query(
-    \`SELECT a.id,a.storage_path,a.direct_message_id,a.uploaded_by,a.conversation_id
+    `SELECT a.id,a.storage_path,a.direct_message_id,a.uploaded_by,a.conversation_id
      FROM direct_message_attachments a
      JOIN direct_conversations dc ON dc.id=a.conversation_id
-     WHERE a.id=$1 AND (dc.participant_one_id=$2 OR dc.participant_two_id=$2)\`,
+     WHERE a.id=$1 AND (dc.participant_one_id=$2 OR dc.participant_two_id=$2)`,
     [req.params.id,req.user.id]
   );
   const attachment=found.rows[0];
