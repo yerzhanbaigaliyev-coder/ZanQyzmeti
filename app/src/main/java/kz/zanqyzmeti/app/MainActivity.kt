@@ -379,6 +379,9 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var verificationQueue by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
     var publicConsultants by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var rankingCategory by remember { mutableStateOf("CIVIL") }
+    var professionalRankings by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var rankingMethodology by remember { mutableStateOf<JSONObject?>(null) }
     var ratingAgreement by remember { mutableStateOf<JSONObject?>(null) }
     var offers by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedRequest by remember { mutableStateOf<JSONObject?>(null) }
@@ -437,6 +440,22 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     fun notifyError(message: String) {
         busy = false
         statusText = message
+    }
+
+    fun loadProfessionalRankings(category: String) {
+        if (user == null) return
+        busy = true
+        ApiClient.call("GET", "/api/rankings/professionals?category=$category", onSuccess = {
+            professionalRankings = it.optJSONArray("rankings").objects()
+            rankingMethodology = it.optJSONObject("methodology")
+            busy = false
+        }, onError = ::notifyError)
+    }
+
+    LaunchedEffect(tab, rankingCategory, user?.optString("id")) {
+        if (tab == "Рейтинг специалистов" && user != null) {
+            loadProfessionalRankings(rankingCategory)
+        }
     }
 
     fun loadProfileDocuments(ownerId: String, title: String) {
@@ -672,7 +691,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                     NavigationBar(containerColor = Color.White, tonalElevation = 10.dp) {
                         navItems.forEach { item ->
                             NavigationBarItem(
-                                selected = tab == item || (tab in listOf("Жалобы", "Палаты", "Консультации", "Помощник", "База знаний", "Сообщения", "О приложении", "Поддержка") && item == "Ещё"),
+                                selected = tab == item || (tab in listOf("Жалобы", "Палаты", "Консультации", "Помощник", "База знаний", "Сообщения", "Рейтинг специалистов", "О приложении", "Поддержка") && item == "Ещё"),
                                 onClick = { tab = item; statusText = "" },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = Blue,
@@ -795,6 +814,14 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             currentUserId = user!!.optString("id"),
                             onRefresh = ::reload,
                             onMessage = ::startDirectChat
+                        )
+                        "Рейтинг специалистов" -> ProfessionalRankingScreen(
+                            rankings = professionalRankings,
+                            selectedCategory = rankingCategory,
+                            methodology = rankingMethodology,
+                            busy = busy,
+                            onRefresh = { loadProfessionalRankings(rankingCategory) },
+                            onSelectCategory = { rankingCategory = it }
                         )
                         "Сообщения" -> MessagesScreen(
                             conversations = directChats,
@@ -1228,6 +1255,7 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
     val entries = buildList {
         add(Triple("Сообщения", "Личные переписки с юристами и адвокатами", Icons.Default.ChatBubbleOutline))
         add(Triple("Каталог юристов", "Найти специалиста и написать ему напрямую", Icons.Default.Person))
+        add(Triple("Рейтинг юристов и адвокатов Казахстана", "Сравнить специалистов по правовым направлениям и показателям выполненных услуг", Icons.Default.Gavel))
         add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
         add(Triple("Палаты юридических консультантов", "Сведения о палатах и членстве консультантов", Icons.Default.AccountBalance))
         if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
@@ -1260,6 +1288,7 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
                             "Юридические консультации" -> "Консультации"
                             "Бесплатный помощник" -> "Помощник"
                             "Каталог юристов" -> "Консультанты"
+                            "Рейтинг юристов и адвокатов Казахстана" -> "Рейтинг специалистов"
                             else -> title
                         }) }.padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -2940,6 +2969,8 @@ private fun ProfileScreen(
     var showAvatarPreview by remember { mutableStateOf(false) }
     var statusMenuExpanded by remember { mutableStateOf(false) }
     var professionalProfileExpanded by remember(user.optString("id")) { mutableStateOf(false) }
+    var showOwnReviews by remember(user.optString("id")) { mutableStateOf(false) }
+    var showReceivedGratitudes by remember(user.optString("id")) { mutableStateOf(false) }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             try {
@@ -3087,6 +3118,29 @@ private fun ProfileScreen(
                             Text(user.optString("full_name"), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Navy)
                             Text(user.optString("phone"), color = Color.Gray, fontSize = 12.sp)
                             Text("Роль: " + roleLabel(role), color = Blue, fontSize = 11.sp)
+                            if (role in listOf("CONSULTANT", "ADVOCATE")) {
+                                val profileAverage = ownRating?.optDouble("average", 0.0) ?: 0.0
+                                val profileReviewCount = ownRating?.optInt("count") ?: 0
+                                Surface(
+                                    color = Color(0xFFFFF6E5),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text("★", color = Color(0xFFB7791F), fontSize = 15.sp)
+                                        Text(
+                                            String.format(Locale.US, "%.1f/10", profileAverage),
+                                            color = Navy,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                        Text("· $profileReviewCount оценок", color = Color.Gray, fontSize = 10.sp)
+                                    }
+                                }
+                            }
                             if (role in listOf("CONSULTANT", "ADVOCATE")) {
                                 val statusLabel = when (publicStatus) {
                                     "BUSY" -> "Временно занят"
@@ -3260,26 +3314,71 @@ private fun ProfileScreen(
                 if (user.optString("membership_status") != "ACTIVE") Text("Сначала палата должна подтвердить ваше членство.", color = Red, fontSize = 11.sp)
             }
         }
-        if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
+        if (role in listOf("CONSULTANT", "ADVOCATE")) {
             item {
-                Text("Мой рейтинг", color = Navy, fontWeight = FontWeight.Bold)
-                val average = ownRating?.optDouble("average", 0.0) ?: 0.0
-                val stars = ((average / 2.0) + 0.5).toInt().coerceIn(0,5)
-                Text(String.format(Locale.US, "%.1f/10", average) + "  " + "★".repeat(stars) + "☆".repeat(5-stars), color = Color(0xFFB7791F), fontWeight = FontWeight.Bold)
-                Text("Количество оценок: ${ownRating?.optInt("count") ?: 0}", color = Color.Gray, fontSize = 11.sp)
-                ownReviews.take(10).forEach { review ->
-                    Text("${review.optInt("rating")}/10 · ${review.optString("reviewer_name")}", color = Blue, fontSize = 12.sp)
-                    if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), color = Color.DarkGray, fontSize = 12.sp)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(15.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { showOwnReviews = !showOwnReviews }.padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Отзывы клиентов", color = Navy, fontWeight = FontWeight.Bold)
+                                Text("Оценок: ${ownRating?.optInt("count") ?: 0}", color = Color.Gray, fontSize = 10.sp)
+                            }
+                            Text(if (showOwnReviews) "Свернуть  ▴" else "Открыть  ▾", color = Blue, fontSize = 11.sp)
+                        }
+                        if (showOwnReviews) {
+                            Divider(color = Pale)
+                            Column(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                if (ownReviews.isEmpty()) Text("Отзывов пока нет.", color = Color.Gray, fontSize = 12.sp)
+                                ownReviews.take(10).forEach { review ->
+                                    Text("${review.optInt("rating")}/10 · ${review.optString("reviewer_name")}", color = Blue, fontSize = 12.sp)
+                                    if (review.optString("comment").isNotBlank()) Text(review.optString("comment"), color = Color.DarkGray, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            if (role in listOf("CONSULTANT", "ADVOCATE")) item {
-                Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
-                if (receivedGratitudes.isEmpty()) Text("Пока нет благодарностей.", color = Color.Gray, fontSize = 12.sp)
-                receivedGratitudes.forEach { gratitude ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                            Text(gratitude.optString("client_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            Text(gratitude.optString("message"), color = Color.DarkGray, fontSize = 13.sp)
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(15.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { showReceivedGratitudes = !showReceivedGratitudes }.padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Благодарности клиентов", color = Navy, fontWeight = FontWeight.Bold)
+                                Text("Получено: ${receivedGratitudes.size}", color = Color.Gray, fontSize = 10.sp)
+                            }
+                            Text(if (showReceivedGratitudes) "Свернуть  ▴" else "Открыть  ▾", color = Blue, fontSize = 11.sp)
+                        }
+                        if (showReceivedGratitudes) {
+                            Divider(color = Pale)
+                            Column(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (receivedGratitudes.isEmpty()) Text("Пока нет благодарностей.", color = Color.Gray, fontSize = 12.sp)
+                                receivedGratitudes.forEach { gratitude ->
+                                    Card(colors = CardDefaults.cardColors(containerColor = Pale), modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                            Text(gratitude.optString("client_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            Text(gratitude.optString("message"), color = Color.DarkGray, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3580,6 +3679,163 @@ private fun MessagesScreen(
                                     Text(unread.coerceAtMost(99).toString(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfessionalRankingScreen(
+    rankings: List<JSONObject>,
+    selectedCategory: String,
+    methodology: JSONObject?,
+    busy: Boolean,
+    onRefresh: () -> Unit,
+    onSelectCategory: (String) -> Unit
+) {
+    val areas = listOf(
+        "CIVIL" to "Гражданские",
+        "CRIMINAL" to "Уголовные",
+        "ADMINISTRATIVE" to "Административные",
+        "FAMILY" to "Семейные",
+        "LABOR" to "Трудовые",
+        "BUSINESS" to "Бизнес",
+        "TAX" to "Налоговые",
+        "HOUSING" to "Жилищные",
+        "LAND" to "Земельные",
+        "ENFORCEMENT" to "Исполнительные",
+        "CONSUMER" to "Потребители",
+        "OTHER" to "Другие"
+    )
+    var showMethodology by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().background(Pale).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
+            Row(
+                Modifier.fillMaxWidth().padding(15.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("ОБЩЕРЕСПУБЛИКАНСКИЙ РЕЙТИНГ", color = Color.White.copy(alpha = .72f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("Юристы и адвокаты Казахстана", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("По направлениям права · данные платформы", color = Color.White.copy(alpha = .82f), fontSize = 10.sp)
+                }
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Обновить рейтинг", tint = Color.White)
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            areas.forEach { (id, label) ->
+                FilterChip(
+                    selected = selectedCategory == id,
+                    onClick = { if (selectedCategory != id) onSelectCategory(id) },
+                    label = { Text(label, fontSize = 10.sp) }
+                )
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(13.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { showMethodology = !showMethodology }.padding(11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Как рассчитывается рейтинг", color = Navy, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Оценка по проверяемым показателям, максимум 100 баллов", color = Color.Gray, fontSize = 9.sp)
+                }
+                Text(if (showMethodology) "Свернуть ▴" else "Подробнее ▾", color = Blue, fontSize = 10.sp)
+            }
+            if (showMethodology) {
+                Divider(color = Pale)
+                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val weights = methodology?.optJSONArray("weights").objects()
+                    weights.forEach { weight ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(weight.optString("label"), modifier = Modifier.weight(1f), color = Color.DarkGray, fontSize = 10.sp)
+                            Text("${weight.optInt("weight")}% ", color = Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        }
+                    }
+                    Text("Для получения места нужно не менее 3 завершённых услуг и 3 отзывов клиентов.", color = Blue, fontSize = 10.sp)
+                    Text(
+                        "Жалоба сама по себе не снижает баллы. Учитывается только нарушение, подтверждённое палатой. Открытые и отклонённые жалобы не считаются доказанным нарушением.",
+                        color = Color.Gray, fontSize = 10.sp, lineHeight = 14.sp
+                    )
+                    Text(
+                        "Рейтинг отражает данные, зарегистрированные в приложении, а не всех специалистов страны. Он не является государственной аттестацией и не гарантирует исход дела.",
+                        color = Color.Gray, fontSize = 9.sp, lineHeight = 13.sp
+                    )
+                }
+            }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (rankings.isEmpty() && !busy) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("По этому направлению пока нет завершённых услуг у подтверждённых специалистов. Рейтинг появится по мере накопления проверяемых данных.", color = Color.Gray, fontSize = 12.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(rankings, key = { it.optString("id") + ":" + selectedCategory }) { item ->
+                    val roleLabel = if (item.optString("professional_role") == "ADVOCATE") "Адвокат" else "Юридический консультант"
+                    val score = item.optDouble("ranking_score", 0.0)
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(15.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    color = if (item.optBoolean("rankable")) SoftBlue else Color(0xFFF1F2F4),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        if (item.optBoolean("rankable")) "#${item.optInt("position")}" else "Набор данных",
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        color = Navy, fontWeight = FontWeight.Bold, fontSize = 11.sp
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(item.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(roleLabel + " · " + item.optString("region", "Казахстан"), color = Color.Gray, fontSize = 10.sp)
+                                    if (item.optString("chamber_name").isNotBlank() && item.optString("chamber_name") != "null") {
+                                        Text("Палата: " + item.optString("chamber_name"), color = Color.Gray, fontSize = 9.sp)
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(String.format(Locale.US, "%.1f", score), color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
+                                    Text("из 100", color = Color.Gray, fontSize = 9.sp)
+                                }
+                            }
+                            if (!item.optBoolean("rankable")) {
+                                Text("Для места в рейтинге пока недостаточно данных: ${item.optInt("completed_services")}/3 услуг и ${item.optInt("review_count")}/3 отзывов.", color = Color(0xFF986A13), fontSize = 10.sp)
+                            }
+                            Divider(color = Pale)
+                            Text(
+                                "Завершено услуг: ${item.optInt("completed_services")} · положительных отзывов: ${item.optInt("positive_reviews_count")}/${item.optInt("review_count")}",
+                                color = Color.DarkGray, fontSize = 10.sp
+                            )
+                            Text(
+                                "Средняя оценка: ${String.format(Locale.US, "%.1f", item.optDouble("average_rating"))}/10 · благодарностей: ${item.optInt("gratitude_count")}",
+                                color = Color.DarkGray, fontSize = 10.sp
+                            )
+                            Text(
+                                "В срок: ${String.format(Locale.US, "%.1f", item.optDouble("on_time_rate"))}% · средний срок: ${String.format(Locale.US, "%.1f", item.optDouble("average_duration_days"))} дн.",
+                                color = Color.DarkGray, fontSize = 10.sp
+                            )
+                            Text(
+                                "Жалоб: ${item.optInt("complaint_count")} · подтверждённых нарушений: ${item.optInt("confirmed_violation_count")}",
+                                color = if (item.optInt("confirmed_violation_count") > 0) Red else Color.Gray,
+                                fontSize = 10.sp
+                            )
                         }
                     }
                 }
