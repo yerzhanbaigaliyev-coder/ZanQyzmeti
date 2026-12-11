@@ -296,12 +296,23 @@ app.get('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,res
   if (!membership.rows[0]) return res.status(404).json({error:'DIRECT_CHAT_NOT_FOUND'});
   await pool.query(`UPDATE direct_messages SET read_at=NOW() WHERE conversation_id=$1 AND recipient_id=$2 AND read_at IS NULL`,[req.params.id,req.user.id]);
   const result = await pool.query(
-    `SELECT m.id,m.conversation_id,m.sender_id,m.recipient_id,m.body,m.created_at,m.read_at,u.full_name AS sender_name
+    `SELECT m.id,m.conversation_id,m.sender_id,m.recipient_id,m.body,m.created_at,m.read_at,u.full_name AS sender_name,
+            a.id AS attachment_id,a.file_name AS attachment_name,a.mime_type AS attachment_mime,a.storage_path
      FROM direct_messages m JOIN users u ON u.id=m.sender_id
+     LEFT JOIN direct_message_attachments a ON a.direct_message_id=m.id
      WHERE m.conversation_id=$1 ORDER BY m.created_at ASC LIMIT 500`,
     [req.params.id]
   );
-  res.json({messages:result.rows});
+  const messages=[];
+  for(const row of result.rows) {
+    const item={...row};
+    if(row.attachment_id && row.storage_path) {
+      item.attachment_url=await createDocumentSignedUrl(row.storage_path,300);
+    }
+    delete item.storage_path;
+    messages.push(item);
+  }
+  res.json({messages});
 }));
 
 app.post('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,res) => {
@@ -327,6 +338,78 @@ app.post('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,re
   res.status(201).json({message:saved.rows[0]});
 }));
 
+
+
+app.post('/api/direct-chats/:id/messages/attachment', requireAuth, asyncRoute(async (req,res) => {
+  const membership=await pool.query(
+    \`SELECT id,participant_one_id,participant_two_id FROM direct_conversations
+     WHERE id=$1 AND (participant_one_id=$2 OR participant_two_id=$2)\`,
+    [req.params.id,req.user.id]
+  );
+  const conversation=membership.rows[0];
+  if(!conversation) return res.status(404).json({error:'DIRECT_CHAT_NOT_FOUND'});
+  const name=String(req.body?.name || 'Вложение').trim().slice(0,180);
+  const mimeType=String(req.body?.mimeType || '').toLowerCase();
+  const base64=req.body?.base64;
+  if(!name || typeof base64!=='string' || !['application/pdf','image/jpeg','image/png'].includes(mimeType)) {
+    return res.status(400).json({error:'INVALID_ATTACHMENT',message:'Поддерживаются PDF, JPG и PNG.'});
+  }
+
+  const recipientId=conversation.participant_one_id===req.user.id
+    ? conversation.participant_two_id : conversation.participant_one_id;
+  const saved=await saveProfileDocument({
+    ownerType:'DIRECT_CHAT',ownerId:conversation.id,name,mimeType,base64
+  });
+  try {
+    const message=await pool.query(
+      \`INSERT INTO direct_messages(conversation_id,sender_id,recipient_id,body)
+       VALUES($1,$2,$3,$4) RETURNING id,conversation_id,sender_id,recipient_id,body,created_at,read_at\`,
+      [conversation.id,req.user.id,recipientId,'📎 '+saved.name]
+    );
+    const attachment=await pool.query(
+      \`INSERT INTO direct_message_attachments(direct_message_id,conversation_id,uploaded_by,file_name,mime_type,storage_path,size_bytes)
+       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,file_name,mime_type\`,
+      [message.rows[0].id,conversation.id,req.user.id,saved.name,saved.mimeType,saved.storagePath,saved.sizeBytes]
+    );
+    await pool.query('UPDATE direct_conversations SET updated_at=NOW() WHERE id=$1',[conversation.id]);
+    await pool.query(
+      \`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       VALUES($1,'DIRECT_CHAT_MESSAGE','Файл в личном чате',$2,'DIRECT_CHAT',$3)\`,
+      [recipientId,saved.name,conversation.id]
+    );
+    await audit(req.user.id,'DIRECT_CHAT_ATTACHMENT_SENT','DIRECT_CHAT',conversation.id,{mimeType:saved.mimeType,sizeBytes:saved.sizeBytes});
+    res.status(201).json({
+      message:{
+        ...message.rows[0],
+        attachment_id:attachment.rows[0].id,
+        attachment_name:attachment.rows[0].file_name,
+        attachment_mime:attachment.rows[0].mime_type,
+        attachment_url:await createDocumentSignedUrl(saved.storagePath,300)
+      }
+    });
+  } catch(error) {
+    await deleteStoredDocument(saved.storagePath).catch(()=>{});
+    throw error;
+  }
+}));
+
+app.delete('/api/direct-chat-attachments/:id', requireAuth, asyncRoute(async (req,res) => {
+  const found=await pool.query(
+    \`SELECT a.id,a.storage_path,a.direct_message_id,a.uploaded_by,a.conversation_id
+     FROM direct_message_attachments a
+     JOIN direct_conversations dc ON dc.id=a.conversation_id
+     WHERE a.id=$1 AND (dc.participant_one_id=$2 OR dc.participant_two_id=$2)\`,
+    [req.params.id,req.user.id]
+  );
+  const attachment=found.rows[0];
+  if(!attachment || attachment.uploaded_by!==req.user.id) {
+    return res.status(404).json({error:'DIRECT_ATTACHMENT_NOT_FOUND',message:'Файл не найден или вы не можете его удалить.'});
+  }
+  await deleteStoredDocument(attachment.storage_path);
+  await pool.query('DELETE FROM direct_messages WHERE id=$1',[attachment.direct_message_id]);
+  await audit(req.user.id,'DIRECT_CHAT_ATTACHMENT_DELETED','DIRECT_CHAT',attachment.conversation_id);
+  res.json({message:'Вложение удалено из переписки.'});
+}));
 
 app.get('/api/messages/unread-count', requireAuth, asyncRoute(async (req,res) => {
   const result = await pool.query(
