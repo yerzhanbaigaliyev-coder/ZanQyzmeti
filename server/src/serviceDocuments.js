@@ -116,7 +116,7 @@ function fillAgreementTemplate(agreement) {
     return token;
   });
   let safeTemplate = escapeHtml(protectedTemplate);
-  for (const [token, value] of tokens) safeTemplate = safeTemplate.replace(token, value);
+  for (const [token, value] of tokens) safeTemplate = safeTemplate.split(token).join(value);
   return safeTemplate;
 }
 
