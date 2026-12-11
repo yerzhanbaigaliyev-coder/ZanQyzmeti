@@ -1232,11 +1232,11 @@ app.get('/api/requests/:id', requireAuth, asyncRoute(async (req, res) => {
 app.delete('/api/requests/:id', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
   const result = await inTransaction(async (client) => {
     const found = await client.query(
-      \`SELECT r.*, sa.id AS agreement_id, sa.status AS agreement_status
+      `SELECT r.*, sa.id AS agreement_id, sa.status AS agreement_status
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id = r.id
        WHERE r.id = $1
-       FOR UPDATE OF r\`,
+       FOR UPDATE OF r`,
       [req.params.id]
     );
     const row = found.rows[0];
@@ -1250,10 +1250,10 @@ app.delete('/api/requests/:id', requireAuth, requireRole('CLIENT'), asyncRoute(a
       return { error: 'REQUEST_ALREADY_ACCEPTED' };
     }
     await client.query(
-      \`UPDATE service_requests
+      `UPDATE service_requests
        SET status = 'CANCELLED', deleted_at = NOW(), cancelled_at = NOW(),
            cancellation_reason = 'Удалена клиентом до принятия исполнителем', updated_at = NOW()
-       WHERE id = $1\`,
+       WHERE id = $1`,
       [row.id]
     );
     await client.query(
@@ -1261,8 +1261,8 @@ app.delete('/api/requests/:id', requireAuth, requireRole('CLIENT'), asyncRoute(a
       [row.id]
     );
     await client.query(
-      \`INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
-       VALUES($1,$2,'DELETED','Заявка удалена','Клиент удалил заявку до принятия отклика исполнителем.')\`,
+      `INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
+       VALUES($1,$2,'DELETED','Заявка удалена','Клиент удалил заявку до принятия отклика исполнителем.')`,
       [row.id, req.user.id]
     );
     return { id: row.id };
@@ -1287,13 +1287,13 @@ app.patch('/api/requests/:id/cancel', requireAuth, requireRole('CLIENT'), asyncR
   }
   const result = await inTransaction(async (client) => {
     const found = await client.query(
-      \`SELECT r.id, r.client_id, r.assigned_consultant_id, r.status, r.deleted_at,
+      `SELECT r.id, r.client_id, r.assigned_consultant_id, r.status, r.deleted_at,
               sa.id AS agreement_id, sa.status AS agreement_status,
               sa.client_accepted_at, sa.consultant_accepted_at
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id = r.id
        WHERE r.id = $1
-       FOR UPDATE OF r\`,
+       FOR UPDATE OF r`,
       [req.params.id]
     );
     const row = found.rows[0];
@@ -1313,19 +1313,19 @@ app.patch('/api/requests/:id/cancel', requireAuth, requireRole('CLIENT'), asyncR
       );
     }
     await client.query(
-      \`UPDATE service_requests
+      `UPDATE service_requests
        SET status = 'CANCELLED', cancelled_at = NOW(), cancellation_reason = $2, updated_at = NOW()
-       WHERE id = $1\`,
+       WHERE id = $1`,
       [row.id, reason]
     );
     await client.query(
-      \`INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
-       VALUES($1,$2,'CANCELLED','Заявка закрыта клиентом',$3)\`,
+      `INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
+       VALUES($1,$2,'CANCELLED','Заявка закрыта клиентом',$3)`,
       [row.id, req.user.id, reason]
     );
     await client.query(
-      \`INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
-       VALUES($1,'REQUEST_CANCELLED','Клиент закрыл заявку до согласования договора',$2,'SERVICE_REQUEST',$3)\`,
+      `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       VALUES($1,'REQUEST_CANCELLED','Клиент закрыл заявку до согласования договора',$2,'SERVICE_REQUEST',$3)`,
       [row.assigned_consultant_id, reason.slice(0, 180), row.id]
     );
     return { id: row.id, consultantId: row.assigned_consultant_id };
@@ -1945,7 +1945,7 @@ function sendWordDocument(res, html, fileName) {
 
 app.get('/api/agreements/:id/document', requireAuth, asyncRoute(async (req, res) => {
   const found = await pool.query(
-    \`SELECT sa.*, r.title AS request_title, r.description AS request_description,
+    `SELECT sa.*, r.title AS request_title, r.description AS request_description,
             r.category AS request_category, r.region,
             cu.full_name AS client_full_name, cu.phone AS client_phone,
             su.full_name AS consultant_full_name, su.phone AS consultant_phone,
@@ -1956,7 +1956,7 @@ app.get('/api/agreements/:id/document', requireAuth, asyncRoute(async (req, res)
      JOIN users su ON su.id = sa.consultant_id
      LEFT JOIN consultant_profiles cp ON cp.user_id = sa.consultant_id
      LEFT JOIN chambers ch ON ch.id = cp.chamber_id
-     WHERE sa.id = $1\`,
+     WHERE sa.id = $1`,
     [req.params.id]
   );
   const agreement = found.rows[0];
@@ -1973,7 +1973,7 @@ app.get('/api/agreements/:id/document', requireAuth, asyncRoute(async (req, res)
 
 app.get('/api/agreements/:id/act', requireAuth, asyncRoute(async (req, res) => {
   const found = await pool.query(
-    \`SELECT sa.*, r.title AS request_title, r.region,
+    `SELECT sa.*, r.title AS request_title, r.region,
             cu.full_name AS client_full_name, cu.phone AS client_phone,
             su.full_name AS consultant_full_name, su.phone AS consultant_phone,
             cp.registration_number, ch.name AS chamber_name,
@@ -1987,7 +1987,7 @@ app.get('/api/agreements/:id/act', requireAuth, asyncRoute(async (req, res) => {
      JOIN service_completions sc ON sc.agreement_id = sa.id
      LEFT JOIN consultant_profiles cp ON cp.user_id = sa.consultant_id
      LEFT JOIN chambers ch ON ch.id = cp.chamber_id
-     WHERE sa.id = $1\`,
+     WHERE sa.id = $1`,
     [req.params.id]
   );
   const row = found.rows[0];
