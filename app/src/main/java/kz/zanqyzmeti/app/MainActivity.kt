@@ -43,11 +43,13 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +58,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -72,6 +77,9 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.max
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.messaging.FirebaseMessaging
@@ -81,6 +89,61 @@ private val Blue = Color(0xFF1769C2)
 private val Pale = Color(0xFFF4F7FC)
 private val Red = Color(0xFFE32636)
 private val SoftBlue = Color(0xFFE8F1FF)
+
+private fun windowBackgroundColor(preset: String): Color = when (preset) {
+    "sky" -> Color(0xFFEAF3FF)
+    "sand" -> Color(0xFFFBF2E6)
+    "mint" -> Color(0xFFEAF6EF)
+    "lavender" -> Color(0xFFF1EDFA)
+    else -> Pale
+}
+
+private suspend fun decodeWallpaperImage(context: Context, uriValue: String): ImageBitmap? =
+    withContext(Dispatchers.IO) {
+        try {
+            val uri = Uri.parse(uriValue)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            var sample = 1
+            while (max(bounds.outWidth / sample, bounds.outHeight / sample) > 1800) {
+                sample *= 2
+            }
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, options)
+            }?.asImageBitmap()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+@Composable
+private fun Modifier.userWindowBackground(image: ImageBitmap?, fallback: Color): Modifier {
+    return if (image == null) {
+        background(fallback)
+    } else {
+        drawBehind {
+            val dstWidth = size.width.toInt().coerceAtLeast(1)
+            val dstHeight = size.height.toInt().coerceAtLeast(1)
+            val scale = max(dstWidth.toFloat() / image.width, dstHeight.toFloat() / image.height)
+            val srcWidth = (dstWidth / scale).toInt().coerceIn(1, image.width)
+            val srcHeight = (dstHeight / scale).toInt().coerceIn(1, image.height)
+            drawImage(
+                image = image,
+                srcOffset = IntOffset((image.width - srcWidth) / 2, (image.height - srcHeight) / 2),
+                srcSize = IntSize(srcWidth, srcHeight),
+                dstSize = IntSize(dstWidth, dstHeight)
+            )
+            drawRect(Color.White.copy(alpha = 0.70f))
+        }
+    }
+}
 
 private fun parseAppointmentDateTime(value: String): Date? = try {
     SimpleDateFormat("dd.MM.yyyy, HH:mm", Locale("ru")).apply {
@@ -524,7 +587,54 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var timelineEvents by remember { mutableStateOf(emptyList<JSONObject>()) }
     var statusText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var showAppearanceSettings by remember { mutableStateOf(false) }
+    var wallpaperUri by remember { mutableStateOf<String?>(null) }
+    var wallpaperPreset by remember { mutableStateOf("default") }
+    var wallpaperBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     val context = LocalContext.current
+    val appearancePreferences = remember(context) {
+        context.getSharedPreferences("zanqyzmeti_appearance", Context.MODE_PRIVATE)
+    }
+    val appearanceUserId = user?.optString("id")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+
+    LaunchedEffect(appearanceUserId) {
+        if (appearanceUserId.isBlank()) {
+            wallpaperUri = null
+            wallpaperPreset = "default"
+        } else {
+            wallpaperUri = appearancePreferences.getString("wallpaper_uri_$appearanceUserId", null)
+            wallpaperPreset = appearancePreferences.getString("wallpaper_preset_$appearanceUserId", "default") ?: "default"
+        }
+    }
+
+    LaunchedEffect(wallpaperUri) {
+        wallpaperBitmap = wallpaperUri?.let { decodeWallpaperImage(context, it) }
+    }
+
+    fun chooseBackgroundPreset(preset: String) {
+        wallpaperUri = null
+        wallpaperPreset = preset
+        if (appearanceUserId.isNotBlank()) {
+            appearancePreferences.edit()
+                .remove("wallpaper_uri_$appearanceUserId")
+                .putString("wallpaper_preset_$appearanceUserId", preset)
+                .apply()
+        }
+    }
+
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && appearanceUserId.isNotBlank()) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) { }
+            wallpaperUri = uri.toString()
+            wallpaperPreset = "photo"
+            appearancePreferences.edit()
+                .putString("wallpaper_uri_$appearanceUserId", uri.toString())
+                .putString("wallpaper_preset_$appearanceUserId", "photo")
+                .apply()
+        }
+    }
 
     fun updateUnreadCounts(response: JSONObject) {
         unreadDirectMessageCount = response.optInt("direct_messages_count", 0).coerceAtLeast(0)
@@ -773,7 +883,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
         } else {
             LaunchedEffect(tab, user?.optString("role")) { reload() }
             Scaffold(
-                containerColor = Pale,
+                containerColor = Color.Transparent,
                 topBar = {
                     Column(Modifier.fillMaxWidth().background(Color.White)) {
                         Row(
@@ -805,6 +915,17 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             Surface(color = SoftBlue, shape = RoundedCornerShape(50)) {
                                 Text(roleLabel(user!!.optString("role")), color = Navy, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp))
+                            }
+                            IconButton(
+                                onClick = { showAppearanceSettings = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Settings,
+                                    contentDescription = "Настройки оформления",
+                                    tint = Blue,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                         }
                         Box(Modifier.fillMaxWidth().height(3.dp).background(Red))
@@ -858,7 +979,10 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                     }
                 }
             ) { padding ->
-                Column(Modifier.padding(padding).fillMaxSize()) {
+                Column(
+                    Modifier.padding(padding).fillMaxSize()
+                        .userWindowBackground(wallpaperBitmap, windowBackgroundColor(wallpaperPreset))
+                ) {
                     if (statusText.isNotBlank()) {
                         Text(
                             statusText,
@@ -1398,6 +1522,73 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                     }
                 )
             }
+
+            if (showAppearanceSettings) {
+                AlertDialog(
+                    onDismissRequest = { showAppearanceSettings = false },
+                    title = { Text("Оформление окна", color = Navy) },
+                    text = {
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 500.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                "Выберите фон приложения. Настройка сохраняется отдельно для каждого вашего профиля на этом телефоне.",
+                                color = Color.Gray,
+                                fontSize = 12.sp
+                            )
+                            Text("Готовые фоны", color = Navy, fontWeight = FontWeight.Bold)
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    "default" to "Светлый",
+                                    "sky" to "Небесный",
+                                    "sand" to "Песочный",
+                                    "mint" to "Мятный",
+                                    "lavender" to "Лавандовый"
+                                ).forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = wallpaperPreset == key && wallpaperUri == null,
+                                        onClick = { chooseBackgroundPreset(key) },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { wallpaperPicker.launch(arrayOf("image/*")) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Выбрать фото из галереи")
+                            }
+                            wallpaperBitmap?.let { preview ->
+                                Image(
+                                    bitmap = preview,
+                                    contentDescription = "Выбранный фон",
+                                    modifier = Modifier.fillMaxWidth().height(110.dp)
+                                        .clip(RoundedCornerShape(12.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                                Text("Выбрана ваша фотография", color = Blue, fontSize = 11.sp)
+                            }
+                            if (wallpaperUri != null && wallpaperBitmap == null) {
+                                Text("Загружаем выбранное фото…", color = Color.Gray, fontSize = 11.sp)
+                            }
+                            if (wallpaperUri != null) {
+                                TextButton(
+                                    onClick = { chooseBackgroundPreset("default") },
+                                    modifier = Modifier.align(Alignment.Start)
+                                ) { Text("Убрать фото и вернуть стандартный фон") }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showAppearanceSettings = false }) { Text("Готово") }
+                    }
+                )
+            }
         }
     }
 }
@@ -1428,7 +1619,7 @@ private fun MoreScreen(
         add(Triple("О приложении", "Возможности платформы «Заң Қызметі»", Icons.Default.Assignment))
         add(Triple("Поддержка", "Помощь по работе с платформой", Icons.Default.Refresh))
     }
-    Column(Modifier.fillMaxSize().background(Pale).padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1501,7 +1692,7 @@ private fun InfoScreen(
 ) {
     val support = title == "Поддержка"
     LazyColumn(
-        Modifier.fillMaxSize().background(Pale),
+        Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1727,7 +1918,7 @@ private fun AssistantScreen(
         if (messages.isNotEmpty()) messageListState.animateScrollToItem(messages.lastIndex)
     }
     Column(
-        Modifier.fillMaxSize().background(Pale).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1898,7 +2089,7 @@ private fun KnowledgeScreen(
     onOpen: (JSONObject) -> Unit,
     onCloseArticle: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 15.dp, bottom = 15.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1961,7 +2152,7 @@ private fun ConsultationsScreen(
     var location by remember { mutableStateOf("") }
     var slotValidation by remember { mutableStateOf("") }
     val role=user.optString("role")
-    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2318,7 +2509,7 @@ private fun RequestsScreen(
                 .any { field -> item.optString(field).contains(query, ignoreCase = true) }
         }
     } else visibleRequests
-    Column(Modifier.fillMaxSize().background(Pale).padding(horizontal = 16.dp, vertical = 14.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4059,7 +4250,7 @@ private fun MessagesScreen(
     onRefresh: () -> Unit,
     onOpen: (JSONObject) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4155,7 +4346,7 @@ private fun ProfessionalRankingScreen(
     var showMethodology by remember { mutableStateOf(false) }
     var expandedIds by remember(selectedCategory) { mutableStateOf(emptySet<String>()) }
     Column(
-        Modifier.fillMaxSize().background(Pale).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
@@ -4275,7 +4466,7 @@ private fun ConsultantDirectoryScreen(
         .filter { it.optString("professional_role") == "ADVOCATE" }
         .sortedWith { first, second -> russianCollator.compare(first.optString("full_name"), second.optString("full_name")) }
 
-    Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -4718,7 +4909,7 @@ private fun roleLabel(role: String): String = when (role) {
 private fun ComplaintsScreen(role: String, complaints: List<JSONObject>, onRefresh: () -> Unit, onAccept: (JSONObject) -> Unit, onOpenChat: (JSONObject) -> Unit) {
  var selectedProfile by remember { mutableStateOf<Pair<String,List<JSONObject>>?>(null) }
  val grouped = complaints.groupBy { item -> if (role == "CLIENT") item.optString("consultant_name").ifBlank { "Юридический консультант" } else item.optString("client_name").ifBlank { "Профиль заявителя" } }.toList().sortedBy { it.first.lowercase() }
- Column(Modifier.fillMaxSize().background(Pale).padding(16.dp)) {
+ Column(Modifier.fillMaxSize().padding(16.dp)) {
   Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Navy)) {
    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
