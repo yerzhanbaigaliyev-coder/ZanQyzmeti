@@ -2172,14 +2172,21 @@ private fun HomeScreen(
             }
         } else {
             items(requests.take(3), key = { it.optString("id") }) { item ->
-                Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onRequests() },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                ) {
                     Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Заявка №${requestDisplayNumber(item)}", color = Blue, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(item.optString("category"), color = Color.Gray, fontSize = 11.sp)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(7.dp).background(if (item.optString("status") == "COMPLETED") Blue else Red, RoundedCornerShape(50)))
                             Spacer(Modifier.width(7.dp))
                             Text(statusLabel(item.optString("status")), color = Blue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            Text("Открыть заявку  ›", color = Blue, fontSize = 10.sp)
                         }
                     }
                 }
@@ -2398,6 +2405,14 @@ private fun CaseTimelineDialog(request: JSONObject, events: List<JSONObject>, on
         dismissButton={TextButton(onClick=onDismiss){Text("Закрыть")}})
 }
 
+private fun requestDisplayNumber(item: JSONObject): String {
+    val explicit = item.optString("request_number").takeIf { it.isNotBlank() && it != "null" }
+    if (explicit != null) return explicit
+    val rawId = item.optString("id")
+    val digits = rawId.filter { it.isDigit() }
+    return if (digits.isNotBlank()) digits.takeLast(8).padStart(6, '0') else rawId.takeLast(8).uppercase(Locale.ROOT)
+}
+
 @Composable
 private fun RequestCard(
     item: JSONObject,
@@ -2425,6 +2440,7 @@ private fun RequestCard(
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             val unreadMessages = item.optInt("unread_messages_count", 0)
+            val requestNumber = requestDisplayNumber(item)
             val requestClosed = item.optString("status").uppercase(Locale.ROOT) in listOf("CLOSED", "CANCELLED", "COMPLETED", "RESOLVED") ||
                 item.optString("completion_status") == "CONFIRMED" || item.optString("agreement_status") == "COMPLETED"
             Surface(
@@ -2442,6 +2458,7 @@ private fun RequestCard(
             if (unreadMessages > 0 && item.optString("status") in listOf("ASSIGNED","CLOSED")) {
                 Text("● Новое сообщение · $unreadMessages непрочит.", color = Red, fontWeight = FontWeight.Bold, fontSize = 11.sp)
             }
+            Text("Заявка №$requestNumber", color = Blue, fontWeight = FontWeight.Bold, fontSize = 11.sp)
             Text(item.optString("title"), color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(item.optString("category"), color = Blue, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
