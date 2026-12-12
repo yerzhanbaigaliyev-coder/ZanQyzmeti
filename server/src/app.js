@@ -1614,10 +1614,13 @@ app.get('/api/requests', requireAuth, asyncRoute(async (req, res) => {
          sa.amount AS agreement_amount, sa.payment_timing AS agreement_payment_timing,
          latest_payment.id AS payment_id, latest_payment.status AS payment_status,
          ext.id AS pending_extension_id, ext.proposed_deadline AS proposed_deadline, ext.reason AS extension_reason, ext.requested_by AS extension_requested_by,
-         sc.id AS completion_id, sc.status AS completion_status
+         sc.id AS completion_id, sc.status AS completion_status,
+         professional.full_name AS assigned_consultant_name,
+         professional.deleted_at AS assigned_consultant_deleted_at
        FROM service_requests r
        LEFT JOIN service_agreements sa ON sa.request_id=r.id
        LEFT JOIN service_completions sc ON sc.agreement_id=sa.id
+       LEFT JOIN users professional ON professional.id=r.assigned_consultant_id
        LEFT JOIN LATERAL (SELECT id,status FROM service_payments WHERE request_id=r.id ORDER BY created_at DESC LIMIT 1) latest_payment ON TRUE
        LEFT JOIN LATERAL (SELECT id,proposed_deadline,reason,requested_by FROM service_agreement_extensions WHERE agreement_id=sa.id AND status='PENDING' ORDER BY created_at DESC LIMIT 1) ext ON TRUE
        WHERE r.client_id = $1 AND r.deleted_at IS NULL ORDER BY r.created_at DESC`,
