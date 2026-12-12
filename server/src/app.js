@@ -1505,6 +1505,66 @@ app.patch('/api/consultants/me/chamber-invitations/:id', requireAuth, requireRol
   res.json({ membership: result, message: result.status === 'ACTIVE' ? 'Приглашение принято. Членство подтверждено.' : 'Приглашение отклонено.' });
 }));
 
+app.post('/api/consultants/:id/orders', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  const data = requestSchema.parse(req.body);
+  const created = await inTransaction(async (client) => {
+    const professionalResult = await client.query(
+      `SELECT u.id, u.full_name, u.role, cp.verification_status, cp.public_status
+       FROM users u
+       JOIN consultant_profiles cp ON cp.user_id = u.id
+       WHERE u.id = $1 AND u.status = 'ACTIVE' AND u.role IN ('CONSULTANT','ADVOCATE')
+       FOR UPDATE OF u, cp`,
+      [req.params.id]
+    );
+    const professional = professionalResult.rows[0];
+    if (!professional) return { error: 'PROFESSIONAL_NOT_FOUND' };
+    if (professional.verification_status !== 'VERIFIED') return { error: 'PROFESSIONAL_NOT_VERIFIED' };
+    if ((professional.public_status || 'AVAILABLE') !== 'AVAILABLE') return { error: 'PROFESSIONAL_UNAVAILABLE' };
+
+    const inserted = await client.query(
+      `INSERT INTO service_requests
+         (client_id, title, description, category, budget_min, budget_max, region,
+          service_format, status, assigned_consultant_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'ASSIGNED',$9)
+       RETURNING *`,
+      [req.user.id, data.title, data.description, data.category, data.budgetMin ?? null,
+        data.budgetMax ?? null, data.region ?? null, data.serviceFormat, professional.id]
+    );
+    const order = inserted.rows[0];
+    await client.query(
+      `INSERT INTO service_case_events(request_id,actor_id,event_type,title,details)
+       VALUES($1,$2,'CREATED','Клиент выбрал специалиста напрямую',
+         'Заказ создан из каталога. Исполнитель выбран клиентом без публикации общей заявки.')`,
+      [order.id, req.user.id]
+    );
+    await client.query(
+      `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+       VALUES($1,'DIRECT_SERVICE_ORDER','Новый прямой заказ от клиента',$2,'SERVICE_REQUEST',$3)`,
+      [professional.id, data.title.slice(0, 180), order.id]
+    );
+    return { order, professionalName: professional.full_name };
+  });
+
+  if (created.error) {
+    const details = {
+      PROFESSIONAL_NOT_FOUND: { status: 404, message: 'Выбранный специалист не найден или его профиль неактивен.' },
+      PROFESSIONAL_NOT_VERIFIED: { status: 409, message: 'Профиль специалиста ещё не подтверждён палатой. Выберите подтверждённого специалиста.' },
+      PROFESSIONAL_UNAVAILABLE: { status: 409, message: 'Специалист временно не принимает новые заказы.' }
+    };
+    const failure = details[created.error];
+    return res.status(failure.status).json({ error: created.error, message: failure.message });
+  }
+
+  await audit(req.user.id, 'DIRECT_SERVICE_ORDER_CREATED', 'SERVICE_REQUEST', created.order.id, {
+    consultantId: req.params.id
+  });
+  res.status(201).json({
+    request: created.order,
+    message: 'Заказ направлен выбранному специалисту и закреплён за ним. Общая заявка не публиковалась.',
+    professionalName: created.professionalName
+  });
+}));
+
 app.post('/api/requests', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
   const data = requestSchema.parse(req.body);
   const result = await pool.query(
