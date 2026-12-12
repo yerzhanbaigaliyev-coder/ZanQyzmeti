@@ -496,7 +496,10 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var directChats by remember { mutableStateOf(emptyList<JSONObject>()) }
     var directChat by remember { mutableStateOf<JSONObject?>(null) }
     var directChatMessages by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var unreadMessageCount by remember { mutableIntStateOf(0) }
+    var unreadDirectMessageCount by remember { mutableIntStateOf(0) }
+    var unreadServiceMessageCount by remember { mutableIntStateOf(0) }
+    var unreadComplaintMessageCount by remember { mutableIntStateOf(0) }
+    var unreadChamberMessageCount by remember { mutableIntStateOf(0) }
     var extensionRequest by remember { mutableStateOf<JSONObject?>(null) }
     var proposalRequest by remember { mutableStateOf<JSONObject?>(null) }
     var complaintRequest by remember { mutableStateOf<JSONObject?>(null) }
@@ -521,7 +524,14 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var busy by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
-    LaunchedEffect(user?.optString("id")) {
+    fun updateUnreadCounts(response: JSONObject) {
+        unreadDirectMessageCount = response.optInt("direct_messages_count", 0).coerceAtLeast(0)
+        unreadServiceMessageCount = response.optInt("service_messages_count", 0).coerceAtLeast(0)
+        unreadComplaintMessageCount = response.optInt("complaint_messages_count", 0).coerceAtLeast(0)
+        unreadChamberMessageCount = response.optInt("chamber_messages_count", 0).coerceAtLeast(0)
+    }
+
+    LaunchedEffect(user?.optString("id"), tab) {
         if (user != null && FirebaseApp.getApps(context).isNotEmpty()) {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { deviceToken ->
                 ApiClient.registerPushToken(deviceToken)
@@ -531,13 +541,21 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
 
     LaunchedEffect(user?.optString("id")) {
         if (user == null) {
-            unreadMessageCount = 0
+            unreadDirectMessageCount = 0
+            unreadServiceMessageCount = 0
+            unreadComplaintMessageCount = 0
+            unreadChamberMessageCount = 0
         } else {
             while (true) {
                 ApiClient.call("GET", "/api/messages/unread-count",
-                    onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                    onSuccess = ::updateUnreadCounts,
                     onError = {}
                 )
+                if (tab == "Сообщения") {
+                    ApiClient.call("GET", "/api/direct-chats", onSuccess = {
+                        directChats = it.optJSONArray("conversations").objects()
+                    }, onError = {})
+                }
                 delay(15000)
             }
         }
@@ -671,7 +689,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                         directChatMessages = it.optJSONArray("messages").objects()
                         busy = false
                         ApiClient.call("GET", "/api/messages/unread-count",
-                            onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                            onSuccess = ::updateUnreadCounts,
                             onError = {}
                         )
                     },
@@ -771,13 +789,13 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             IconButton(onClick = { tab = "Сообщения"; statusText = "" }) {
                                 Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
                                     Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Сообщения", tint = Blue, modifier = Modifier.size(23.dp))
-                                    if (unreadMessageCount > 0) {
+                                    if (unreadDirectMessageCount > 0) {
                                         Box(
                                             Modifier.align(Alignment.TopEnd).size(17.dp)
                                                 .background(Red, RoundedCornerShape(50)),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(unreadMessageCount.coerceAtMost(99).toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            Text(unreadDirectMessageCount.coerceAtMost(99).toString(), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -807,13 +825,30 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                                     unselectedTextColor = Color(0xFF8995A8)
                                 ),
                                 icon = {
-                                    Icon(when (item) {
-                                        "Заявки", "Жалобы" -> Icons.Default.Assignment
-                                        "Консультанты", "Профиль" -> Icons.Default.Person
-                                        "Палаты" -> Icons.Default.AccountBalance
-                                        "Ещё" -> Icons.Default.Gavel
-                                        else -> Icons.Default.Home
-                                    }, contentDescription = item)
+                                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                        Icon(when (item) {
+                                            "Заявки", "Жалобы" -> Icons.Default.Assignment
+                                            "Консультанты", "Профиль" -> Icons.Default.Person
+                                            "Палаты" -> Icons.Default.AccountBalance
+                                            "Ещё" -> Icons.Default.Gavel
+                                            else -> Icons.Default.Home
+                                        }, contentDescription = item)
+                                        val unreadForDestination = when (item) {
+                                            "Заявки" -> unreadServiceMessageCount
+                                            "Жалобы" -> unreadComplaintMessageCount
+                                            "Палаты" -> unreadChamberMessageCount
+                                            else -> 0
+                                        }
+                                        if (unreadForDestination > 0) {
+                                            Box(
+                                                Modifier.align(Alignment.TopEnd).size(16.dp)
+                                                    .background(Red, RoundedCornerShape(50)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(unreadForDestination.coerceAtMost(99).toString(), color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
                                 },
                                 label = { Text(item, maxLines = 1, fontSize = 10.sp, fontWeight = if (tab == item) FontWeight.Bold else FontWeight.Normal) }
                             )
@@ -938,8 +973,13 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                                 ApiClient.call("GET", "/api/direct-chats/" + conversation.optString("id") + "/messages",
                                     onSuccess = {
                                         directChatMessages = it.optJSONArray("messages").objects()
+                                        directChats = directChats.map { currentConversation ->
+                                            if (currentConversation.optString("id") == conversation.optString("id")) {
+                                                JSONObject(currentConversation.toString()).put("unread_count", 0)
+                                            } else currentConversation
+                                        }
                                         ApiClient.call("GET", "/api/messages/unread-count",
-                                            onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                                            onSuccess = ::updateUnreadCounts,
                                             onError = {}
                                         )
                                     },
@@ -956,6 +996,10 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                         )
                         "Ещё" -> MoreScreen(
                             role = user!!.optString("role"),
+                            unreadDirectCount = unreadDirectMessageCount,
+                            unreadServiceCount = unreadServiceMessageCount,
+                            unreadComplaintCount = unreadComplaintMessageCount,
+                            unreadChamberCount = unreadChamberMessageCount,
                             onNavigate = { destination -> tab = destination; statusText = "" }
                         )
                         "Жалобы" -> ComplaintsScreen(
@@ -1294,7 +1338,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             onSuccess = { response ->
                                 response.optJSONObject("message")?.let { directChatMessages = directChatMessages + it }
                                 ApiClient.call("GET", "/api/messages/unread-count",
-                                    onSuccess = { unreadMessageCount = it.optInt("total", 0) },
+                                    onSuccess = ::updateUnreadCounts,
                                     onError = {}
                                 )
                             },
@@ -1308,7 +1352,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             onSuccess = { response ->
                                 response.optJSONObject("message")?.let { directChatMessages = directChatMessages + it }
                                 ApiClient.call("GET", "/api/messages/unread-count",
-                                    onSuccess = { unreadMessageCount = it.optInt("total", 0) }, onError = {})
+                                    onSuccess = ::updateUnreadCounts, onError = {})
                             },
                             onError = ::notifyError
                         )
@@ -1357,9 +1401,19 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
 }
 
 @Composable
-private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
+private fun MoreScreen(
+    role: String,
+    unreadDirectCount: Int,
+    unreadServiceCount: Int,
+    unreadComplaintCount: Int,
+    unreadChamberCount: Int,
+    onNavigate: (String) -> Unit
+) {
     val entries = buildList {
         add(Triple("Сообщения", "Личные переписки с юристами и адвокатами", Icons.Default.ChatBubbleOutline))
+        if (role in listOf("CLIENT", "CONSULTANT", "ADVOCATE")) {
+            add(Triple("Заявки", "Обращения и сообщения по юридическим услугам", Icons.Default.Assignment))
+        }
         add(Triple("Каталог юристов", "Найти специалиста и написать ему напрямую", Icons.Default.Person))
         add(Triple("Рейтинг юристов и адвокатов Казахстана", "Сравнить специалистов по правовым направлениям и показателям выполненных услуг", Icons.Default.Gavel))
         add(Triple("Жалобы на юристов", "Подать обращение и отслеживать рассмотрение", Icons.Default.Assignment))
@@ -1387,6 +1441,13 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
             Column {
                 entries.forEachIndexed { index, (title, description, icon) ->
+                    val unreadForEntry = when (title) {
+                        "Сообщения" -> unreadDirectCount
+                        "Заявки" -> unreadServiceCount
+                        "Жалобы на юристов" -> unreadComplaintCount
+                        "Палаты юридических консультантов" -> unreadChamberCount
+                        else -> 0
+                    }
                     Row(
                         Modifier.fillMaxWidth().clickable { onNavigate(when (title) {
                             "Жалобы на юристов" -> "Жалобы"
@@ -1407,7 +1468,19 @@ private fun MoreScreen(role: String, onNavigate: (String) -> Unit) {
                             Text(title, color = Navy, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(description, color = Color.Gray, fontSize = 10.sp, lineHeight = 13.sp)
                         }
-                        Text("›", color = Blue, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            if (unreadForEntry > 0) {
+                                Box(
+                                    Modifier.sizeIn(minWidth = 22.dp, minHeight = 22.dp)
+                                        .background(Red, RoundedCornerShape(50))
+                                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(unreadForEntry.coerceAtMost(99).toString(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Text("›", color = Blue, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     if (index != entries.lastIndex) Divider(color = Pale, thickness = 1.dp)
                 }
@@ -3854,7 +3927,6 @@ private fun MessagesScreen(
     }
 }
 
-@Composable
 @Composable
 private fun ProfessionalRankingScreen(
     rankings: List<JSONObject>,
