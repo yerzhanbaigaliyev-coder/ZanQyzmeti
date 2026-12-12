@@ -1,5 +1,6 @@
 import express from 'express';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -228,23 +229,32 @@ app.get('/api/auth/me', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/consultants', asyncRoute(async (_req, res) => {
-  const result = await pool.query(
-    `SELECT u.id, u.full_name, u.phone, u.avatar_url, u.role AS professional_role, cp.city, cp.region, cp.experience_years, cp.specialties, cp.bio,
-            cp.registration_number, cp.membership_status, cp.verification_status, cp.office_address, cp.service_id_number, cp.public_status,
-            cp.membership_accepted_at, cp.membership_certificate_document_id, cp.advocate_license_number, cp.advocate_license_issued_at, c.name AS chamber_name,
-            COALESCE(rv.review_count,0)::int AS review_count,
-            COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating
-     FROM consultant_profiles cp
-     JOIN users u ON u.id = cp.user_id
-     LEFT JOIN chambers c ON c.id = cp.chamber_id
-     LEFT JOIN LATERAL (
-       SELECT COUNT(*) AS review_count, AVG(rating) AS average_rating
-       FROM service_reviews WHERE subject_id = u.id
-     ) rv ON TRUE
-     WHERE u.status = 'ACTIVE' AND u.role IN ('CONSULTANT','ADVOCATE')
-     ORDER BY COALESCE(NULLIF(BTRIM(cp.city),''), NULLIF(BTRIM(cp.region),''), 'Город не указан'), u.full_name`
-  );
-  res.json({ consultants: result.rows });
+  const [active, deleted] = await Promise.all([
+    pool.query(
+      `SELECT u.id, u.full_name, u.phone, u.avatar_url, u.role AS professional_role, cp.city, cp.region, cp.experience_years, cp.specialties, cp.bio,
+              cp.registration_number, cp.membership_status, cp.verification_status, cp.office_address, cp.service_id_number, cp.public_status,
+              cp.membership_accepted_at, cp.membership_certificate_document_id, cp.advocate_license_number, cp.advocate_license_issued_at, c.name AS chamber_name,
+              COALESCE(rv.review_count,0)::int AS review_count,
+              COALESCE(rv.average_rating,0)::numeric(4,2) AS average_rating
+       FROM consultant_profiles cp
+       JOIN users u ON u.id = cp.user_id
+       LEFT JOIN chambers c ON c.id = cp.chamber_id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS review_count, AVG(rating) AS average_rating
+         FROM service_reviews WHERE subject_id = u.id
+       ) rv ON TRUE
+       WHERE u.status = 'ACTIVE' AND u.deleted_at IS NULL AND u.role IN ('CONSULTANT','ADVOCATE')
+       ORDER BY COALESCE(NULLIF(BTRIM(cp.city),''), NULLIF(BTRIM(cp.region),''), 'Город не указан'), u.full_name`
+    ),
+    pool.query(
+      `SELECT id, role AS professional_role, deleted_at
+       FROM users
+       WHERE deleted_at IS NOT NULL AND role IN ('CONSULTANT','ADVOCATE')
+       ORDER BY deleted_at DESC
+       LIMIT 100`
+    )
+  ]);
+  res.json({ consultants: active.rows, deletedProfiles: deleted.rows });
 }));
 
 
@@ -439,7 +449,7 @@ app.get('/api/rankings/professionals', requireAuth, asyncRoute(async (req, res) 
 app.get('/api/direct-chats', requireAuth, asyncRoute(async (req,res) => {
   const result = await pool.query(
     `SELECT dc.id, other.id AS other_user_id, other.full_name AS other_name,
-            other.role AS other_role, ch.name AS chamber_name,
+            other.role AS other_role, other.deleted_at AS other_deleted_at, ch.name AS chamber_name,
             latest.body AS last_message, latest.created_at AS last_message_at,
             COALESCE(unread.unread_count,0)::int AS unread_count
      FROM direct_conversations dc
@@ -514,6 +524,13 @@ app.post('/api/direct-chats/:id/messages', requireAuth, asyncRoute(async (req,re
   const item = conversation.rows[0];
   if (!item) return res.status(404).json({error:'DIRECT_CHAT_NOT_FOUND'});
   const recipientId = item.participant_one_id === req.user.id ? item.participant_two_id : item.participant_one_id;
+  const recipient = await pool.query("SELECT status,deleted_at FROM users WHERE id=$1", [recipientId]);
+  if (!recipient.rows[0] || recipient.rows[0].status !== 'ACTIVE' || recipient.rows[0].deleted_at) {
+    return res.status(410).json({
+      error: 'RECIPIENT_PROFILE_DELETED',
+      message: 'Пользователь удалил профиль. Отправка новых сообщений недоступна.'
+    });
+  }
   const saved = await pool.query(
     `INSERT INTO direct_messages(conversation_id,sender_id,recipient_id,body)
      VALUES($1,$2,$3,$4) RETURNING id,conversation_id,sender_id,recipient_id,body,created_at,read_at`,
@@ -893,7 +910,7 @@ app.get('/api/chambers', asyncRoute(async (_req, res) => {
        FROM complaints GROUP BY chamber_id
      )
      SELECT c.id,c.name,c.region,c.phone,c.email,c.registry_number,c.registry_verified,c.status,
-            c.registry_source,c.registry_checked_at,
+            c.registry_source,c.registry_checked_at,c.deleted_at,
             COALESCE(ms.member_count,0)::int AS member_count,
             COALESCE(ms.member_rating_count,0)::int AS member_rating_count,
             ROUND(ms.member_average::numeric,2) AS member_average,
@@ -913,8 +930,9 @@ app.get('/api/chambers', asyncRoute(async (_req, res) => {
      FROM chambers c
      LEFT JOIN member_scores ms ON ms.chamber_id=c.id
      LEFT JOIN complaint_scores cs ON cs.chamber_id=c.id
-     WHERE c.status <> 'INACTIVE'
-     ORDER BY chamber_rating DESC NULLS LAST,c.name`
+     WHERE c.status <> 'INACTIVE' OR c.deleted_at IS NOT NULL
+     ORDER BY CASE WHEN c.deleted_at IS NOT NULL THEN 1 ELSE 0 END,
+              chamber_rating DESC NULLS LAST,c.name`
   );
   res.json({ chambers: result.rows });
 }));
@@ -2639,20 +2657,272 @@ app.put('/api/profile/avatar', requireAuth, asyncRoute(async (req, res) => {
   res.json({ profile: result.rows[0], message: 'Ссылка на фотографию профиля сохранена.' });
 }));
 
-app.delete('/api/account', requireAuth, asyncRoute(async (req, res) => {
+app.delete('/api/account', requireAuth, requireRole('CLIENT','CONSULTANT','ADVOCATE','CHAMBER'), asyncRoute(async (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (!password || !(await bcrypt.compare(password, (await pool.query('SELECT password_hash FROM users WHERE id = $1', [req.user.id])).rows[0]?.password_hash || ''))) {
-    return res.status(401).json({ error: 'PASSWORD_REQUIRED', message: 'Для удаления профиля подтвердите пароль.' });
+  if (!password) {
+    return res.status(400).json({
+      error: 'PASSWORD_REQUIRED',
+      message: 'Для удаления профиля подтвердите пароль.'
+    });
   }
-  await inTransaction(async (client) => {
-    const suffix = req.user.id.replaceAll('-', '').slice(0, 24);
-    await client.query("UPDATE users SET full_name = 'Удалённый профиль', phone = $2, password_hash = $3, status = 'SUSPENDED', avatar_url = NULL, chamber_id = NULL, updated_at = NOW() WHERE id = $1",
-      [req.user.id, 'del-' + suffix, await bcrypt.hash(require('node:crypto').randomUUID(), 12)]);
-    await client.query("UPDATE consultant_profiles SET registration_number = NULL, region = NULL, experience_years = 0, specialties = '{}', bio = '', avatar_url = NULL, verification_status = 'REJECTED', membership_status = 'NONE', chamber_id = NULL, updated_at = NOW() WHERE user_id = $1", [req.user.id]);
-    if (req.user.role === 'CHAMBER') await client.query("UPDATE chambers SET status = 'INACTIVE', avatar_url = NULL, updated_at = NOW() WHERE created_by = $1", [req.user.id]);
+
+  const verified = await pool.query(
+    "SELECT id,password_hash,status,deleted_at FROM users WHERE id=$1",
+    [req.user.id]
+  );
+  const account = verified.rows[0];
+  if (!account || account.status !== 'ACTIVE' || account.deleted_at) {
+    return res.status(410).json({ error: 'ACCOUNT_ALREADY_DELETED', message: 'Профиль уже удалён.' });
+  }
+  if (!(await bcrypt.compare(password, account.password_hash))) {
+    return res.status(401).json({
+      error: 'PASSWORD_INVALID',
+      message: 'Пароль указан неверно. Профиль не удалён.'
+    });
+  }
+
+  const deletion = await inTransaction(async (client) => {
+    const locked = await client.query(
+      `SELECT id,role,chamber_id,avatar_url,status,deleted_at
+       FROM users WHERE id=$1 FOR UPDATE`,
+      [req.user.id]
+    );
+    const user = locked.rows[0];
+    if (!user || user.status !== 'ACTIVE' || user.deleted_at) return { error: 'ACCOUNT_ALREADY_DELETED' };
+
+    const chamberResult = await client.query(
+      `SELECT id,avatar_url FROM chambers
+       WHERE created_by=$1 OR id=$2
+       FOR UPDATE`,
+      [user.id, user.chamber_id]
+    );
+    const chamberIds = chamberResult.rows.map((row) => row.id);
+    const chamberIdList = chamberIds;
+
+    const consultantProfile = await client.query(
+      'SELECT avatar_url FROM consultant_profiles WHERE user_id=$1',
+      [user.id]
+    );
+    const storedFiles = new Set();
+    for (const value of [
+      user.avatar_url,
+      consultantProfile.rows[0]?.avatar_url,
+      ...chamberResult.rows.map((row) => row.avatar_url)
+    ]) {
+      if (typeof value === 'string' && value.trim() && !/^https?:\/\//i.test(value)) storedFiles.add(value);
+    }
+
+    const profileFiles = await client.query(
+      `SELECT storage_path FROM profile_documents
+       WHERE uploaded_by=$1 OR owner_id=$1 OR owner_id=ANY($2::uuid[])`,
+      [user.id, chamberIdList]
+    );
+    for (const row of profileFiles.rows) storedFiles.add(row.storage_path);
+
+    const serviceFiles = await client.query(
+      'SELECT storage_path FROM service_message_attachments WHERE uploaded_by=$1',
+      [user.id]
+    );
+    for (const row of serviceFiles.rows) storedFiles.add(row.storage_path);
+
+    const directFiles = await client.query(
+      `SELECT a.storage_path
+       FROM direct_message_attachments a
+       WHERE a.uploaded_by=$1 OR a.conversation_id IN (
+         SELECT id FROM direct_conversations
+         WHERE participant_one_id=$1 OR participant_two_id=$1
+       )`,
+      [user.id]
+    );
+    for (const row of directFiles.rows) storedFiles.add(row.storage_path);
+
+    // Remove uploaded documents, private notifications and credentials first.
+    await client.query(
+      `DELETE FROM profile_documents
+       WHERE uploaded_by=$1 OR owner_id=$1 OR owner_id=ANY($2::uuid[])`,
+      [user.id, chamberIdList]
+    );
+    await client.query('DELETE FROM service_message_attachments WHERE uploaded_by=$1', [user.id]);
+    await client.query('DELETE FROM app_notifications WHERE user_id=$1', [user.id]);
+    await client.query('DELETE FROM push_tokens WHERE user_id=$1', [user.id]);
+    await client.query('DELETE FROM ai_conversations WHERE user_id=$1', [user.id]);
+
+    // Keep empty conversation shells for the other participant; erase all private messages and files.
+    await client.query(
+      'DELETE FROM direct_messages WHERE sender_id=$1 OR recipient_id=$1',
+      [user.id]
+    );
+
+    await client.query('DELETE FROM service_message_reads WHERE user_id=$1', [user.id]);
+    await client.query('DELETE FROM complaint_message_reads WHERE user_id=$1', [user.id]);
+    await client.query(
+      `DELETE FROM chamber_consultant_message_reads WHERE user_id=$1 OR message_id IN (
+         SELECT id FROM chamber_consultant_messages
+         WHERE consultant_id=$1 OR sender_id=$1 OR chamber_id=ANY($2::uuid[])
+       )`,
+      [user.id, chamberIdList]
+    );
+
+    await client.query('DELETE FROM complaint_messages WHERE sender_id=$1', [user.id]);
+    await client.query(
+      `DELETE FROM complaints
+       WHERE client_id=$1 OR respondent_consultant_id=$1 OR chamber_id=ANY($2::uuid[])`,
+      [user.id, chamberIdList]
+    );
+
+    await client.query('DELETE FROM service_reviews WHERE reviewer_id=$1 OR subject_id=$1', [user.id]);
+    await client.query('DELETE FROM profile_comments WHERE author_id=$1 OR subject_id=$1', [user.id]);
+    await client.query('DELETE FROM service_gratitudes WHERE client_id=$1 OR consultant_id=$1', [user.id]);
+    await client.query('DELETE FROM proposals WHERE consultant_id=$1', [user.id]);
+    await client.query('DELETE FROM service_case_events WHERE actor_id=$1', [user.id]);
+
+    // Requests created by the account are removed with their local contracts, completion records and payments.
+    const ownedRequests = await client.query(
+      'SELECT id FROM service_requests WHERE client_id=$1',
+      [user.id]
+    );
+    const ownedRequestIds = ownedRequests.rows.map((row) => row.id);
+    const ownedAgreements = await client.query(
+      'SELECT id FROM service_agreements WHERE client_id=$1 OR request_id=ANY($2::uuid[])',
+      [user.id, ownedRequestIds]
+    );
+    const ownedAgreementIds = ownedAgreements.rows.map((row) => row.id);
+
+    await client.query(
+      `DELETE FROM service_payments
+       WHERE client_id=$1 OR request_id=ANY($2::uuid[]) OR agreement_id=ANY($3::uuid[])`,
+      [user.id, ownedRequestIds, ownedAgreementIds]
+    );
+    await client.query(
+      'DELETE FROM service_completions WHERE agreement_id=ANY($1::uuid[]) OR initiated_by=$2',
+      [ownedAgreementIds, user.id]
+    );
+    await client.query(
+      `DELETE FROM service_agreement_extensions
+       WHERE agreement_id=ANY($1::uuid[]) OR requested_by=$2 OR responded_by=$2`,
+      [ownedAgreementIds, user.id]
+    );
+    await client.query(
+      'DELETE FROM service_agreements WHERE client_id=$1 OR request_id=ANY($2::uuid[])',
+      [user.id, ownedRequestIds]
+    );
+    await client.query('DELETE FROM service_requests WHERE client_id=$1', [user.id]);
+
+    // Work assigned to a deleted professional remains visible to the client as a cancelled case,
+    // with the linked user row serving only as a deletion marker.
+    if (['CONSULTANT','ADVOCATE'].includes(user.role)) {
+      await client.query(
+        `UPDATE service_requests
+         SET status='CANCELLED',cancelled_at=NOW(),
+             cancellation_reason='Исполнитель удалил профиль. Заказ закрыт автоматически.',
+             updated_at=NOW()
+         WHERE assigned_consultant_id=$1 AND client_id<>$1 AND deleted_at IS NULL`,
+        [user.id]
+      );
+      await client.query(
+        `UPDATE service_agreements
+         SET status='CANCELLED',updated_at=NOW()
+         WHERE consultant_id=$1 AND status IN ('DRAFT','PENDING_ACCEPTANCE','ACTIVE','COMPLETION_PENDING')`,
+        [user.id]
+      );
+    }
+
+    await client.query(
+      'UPDATE consultation_bookings SET status=\'CANCELLED\',updated_at=NOW() WHERE client_id=$1 OR consultant_id=$1',
+      [user.id]
+    );
+    await client.query(
+      'UPDATE consultation_slots SET status=\'CANCELLED\',location=NULL WHERE consultant_id=$1',
+      [user.id]
+    );
+
+    await client.query('DELETE FROM service_agreement_extensions WHERE requested_by=$1 OR responded_by=$1', [user.id]);
+
+    // Remove membership and chamber communications; other professionals are detached from a deleted chamber.
+    if (chamberIdList.length) {
+      await client.query(
+        `UPDATE consultant_profiles SET chamber_id=NULL,membership_status='NONE',membership_accepted_at=NULL,
+           membership_certificate_document_id=NULL,updated_at=NOW()
+         WHERE chamber_id=ANY($1::uuid[]) AND user_id<>$2`,
+        [chamberIdList, user.id]
+      );
+    }
+    await client.query(
+      `DELETE FROM chamber_memberships
+       WHERE consultant_id=$1 OR initiated_by=$1 OR decided_by=$1 OR chamber_id=ANY($2::uuid[])`,
+      [user.id, chamberIdList]
+    );
+    await client.query(
+      `DELETE FROM chamber_consultant_messages
+       WHERE consultant_id=$1 OR sender_id=$1 OR chamber_id=ANY($2::uuid[])`,
+      [user.id, chamberIdList]
+    );
+    await client.query(
+      `DELETE FROM chamber_announcements
+       WHERE author_id=$1 OR chamber_id=ANY($2::uuid[])`,
+      [user.id, chamberIdList]
+    );
+
+    if (user.role === 'CHAMBER' && chamberIdList.length) {
+      await client.query(
+        `UPDATE chamber_inquiries
+         SET subject='Профиль палаты удалён',
+             message='Содержание обращения удалено после удаления профиля палаты.',
+             chamber_response='Палата удалила профиль.',
+             status='CLOSED',responded_by=NULL,responded_at=NOW(),updated_at=NOW()
+         WHERE chamber_id=ANY($1::uuid[])`,
+        [chamberIdList]
+      );
+    } else {
+      await client.query('DELETE FROM chamber_inquiries WHERE client_id=$1', [user.id]);
+    }
+
+    if (chamberIdList.length) {
+      await client.query(
+        `UPDATE chambers
+         SET name='Профиль палаты удалён',region='Не указано',phone=NULL,email=NULL,registry_number=NULL,
+             registry_verified=FALSE,registry_source=NULL,registry_checked_at=NULL,
+             complaint_review_days=NULL,complaint_review_basis=NULL,avatar_url=NULL,
+             status='INACTIVE',deleted_at=NOW(),updated_at=NOW()
+         WHERE id=ANY($1::uuid[])`,
+        [chamberIdList]
+      );
+    }
+
+    await client.query('DELETE FROM consultant_profiles WHERE user_id=$1', [user.id]);
+    await client.query('UPDATE audit_logs SET actor_id=NULL WHERE actor_id=$1', [user.id]);
+
+    const anonymizedPhone = 'del-' + user.id.replaceAll('-', '').slice(0, 24);
+    const updated = await client.query(
+      `UPDATE users
+       SET full_name='Удалённый профиль',phone=$2,password_hash=$3,status='SUSPENDED',
+           avatar_url=NULL,chamber_id=NULL,deleted_at=NOW(),updated_at=NOW()
+       WHERE id=$1
+       RETURNING id,role,deleted_at`,
+      [user.id, anonymizedPhone, await bcrypt.hash(randomUUID(), 12)]
+    );
+    return {
+      profile: updated.rows[0],
+      storagePaths: [...storedFiles]
+    };
   });
-  await audit(null, 'ACCOUNT_DEACTIVATED', 'USER', req.user.id);
-  res.json({ message: 'Профиль деактивирован. Номер телефона освобождён; договоры, отзывы и служебная история сохраняются в обезличенном виде.' });
+
+  if (deletion.error === 'ACCOUNT_ALREADY_DELETED') {
+    return res.status(410).json({ error: deletion.error, message: 'Профиль уже удалён.' });
+  }
+
+  const cleanup = await Promise.allSettled(deletion.storagePaths.map((storagePath) => deleteStoredDocument(storagePath)));
+  const cleanupErrors = cleanup.filter((item) => item.status === 'rejected').length;
+  await audit(null, 'ACCOUNT_DELETED', 'USER', req.user.id, {
+    role: deletion.profile.role,
+    deletedAt: deletion.profile.deleted_at
+  });
+
+  res.json({
+    message: 'Профиль удалён. Личные данные, документы, фотографии, переписки и данные аккаунта очищены. Для связей в истории сохранена только обезличенная отметка с датой и временем удаления.',
+    deletedAt: deletion.profile.deleted_at,
+    storageCleanupPending: cleanupErrors > 0
+  });
 }));
 
 app.get('/api/admin/chambers/all', requireAuth, requireRole('ADMIN'), asyncRoute(async (_req, res) => {
