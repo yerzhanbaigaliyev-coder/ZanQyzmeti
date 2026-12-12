@@ -239,6 +239,10 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(chamberInquiry.status, 201);
   const chamberInquiryId = chamberInquiry.body.inquiry.id;
 
+  const clientInquiryHistory = await api('/api/my/chamber-inquiries?chamberId=' + chamberId, 'GET', undefined, clientToken);
+  assert.equal(clientInquiryHistory.status, 200);
+  assert.ok(clientInquiryHistory.body.inquiries.some((item) => item.id === chamberInquiryId && item.status === 'NEW'));
+
   const chamberInbox = await api('/api/chamber/inquiries', 'GET', undefined, chamberToken);
   assert.equal(chamberInbox.status, 200);
   assert.ok(chamberInbox.body.inquiries.some((item) => item.id === chamberInquiryId && item.client_name === 'CI Test Client'));
@@ -248,6 +252,11 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   }, chamberToken);
   assert.equal(chamberInquiryReply.status, 200);
   assert.equal(chamberInquiryReply.body.inquiry.status, 'ANSWERED');
+
+  const answeredInquiryHistory = await api('/api/my/chamber-inquiries?chamberId=' + chamberId, 'GET', undefined, clientToken);
+  assert.equal(answeredInquiryHistory.status, 200);
+  assert.equal(answeredInquiryHistory.body.inquiries.find((item) => item.id === chamberInquiryId).chamber_response,
+    'Ваше обращение получено. Порядок рассмотрения и необходимые документы указаны в правилах палаты.');
 
   const reviewQueue = await api('/api/chamber/consultants/verification', 'GET', undefined, chamberToken);
   assert.equal(reviewQueue.status, 200);
