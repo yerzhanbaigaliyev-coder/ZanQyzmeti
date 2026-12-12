@@ -232,6 +232,28 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   }, chamberToken);
   assert.equal(membershipAccepted.status, 200);
 
+  const publicChamberMembers = await api('/api/chambers/' + chamberId + '/members', 'GET', undefined, clientToken);
+  assert.equal(publicChamberMembers.status, 200);
+  assert.ok(publicChamberMembers.body.members.some((member) => member.id === consultantId));
+  assert.equal(publicChamberMembers.body.members.find((member) => member.id === consultantId).full_name, 'CI Test Consultant');
+
+  const chamberInquiry = await api('/api/chambers/' + chamberId + '/inquiries', 'POST', {
+    subject: 'Вопрос о порядке рассмотрения обращения',
+    message: 'Прошу разъяснить порядок подачи и рассмотрения обращения непосредственно в палату.'
+  }, clientToken);
+  assert.equal(chamberInquiry.status, 201);
+  const chamberInquiryId = chamberInquiry.body.inquiry.id;
+
+  const chamberInbox = await api('/api/chamber/inquiries', 'GET', undefined, chamberToken);
+  assert.equal(chamberInbox.status, 200);
+  assert.ok(chamberInbox.body.inquiries.some((item) => item.id === chamberInquiryId && item.client_name === 'CI Test Client'));
+
+  const chamberInquiryReply = await api('/api/chamber/inquiries/' + chamberInquiryId + '/response', 'PATCH', {
+    response: 'Ваше обращение получено. Порядок рассмотрения и необходимые документы указаны в правилах палаты.'
+  }, chamberToken);
+  assert.equal(chamberInquiryReply.status, 200);
+  assert.equal(chamberInquiryReply.body.inquiry.status, 'ANSWERED');
+
   const reviewQueue = await api('/api/chamber/consultants/verification', 'GET', undefined, chamberToken);
   assert.equal(reviewQueue.status, 200);
   assert.ok(reviewQueue.body.consultants.some((item) => item.id === consultantId));
