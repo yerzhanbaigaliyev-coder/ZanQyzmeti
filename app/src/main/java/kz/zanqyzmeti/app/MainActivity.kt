@@ -2691,15 +2691,25 @@ private fun ChambersScreen(
     var announcementStatus by remember { mutableStateOf("") }
     var membershipDues by remember { mutableStateOf<JSONObject?>(null) }
     var leaveMembershipTarget by remember { mutableStateOf<JSONObject?>(null) }
+    var chamberInquiries by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var selectedPublicChamber by remember { mutableStateOf<JSONObject?>(null) }
+    var publicChamberMembers by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var publicChamberLoading by remember { mutableStateOf(false) }
+    var publicInquirySubject by remember { mutableStateOf("") }
+    var publicInquiryMessage by remember { mutableStateOf("") }
+    var publicInquiryStatus by remember { mutableStateOf("") }
     val chamberChatListState = rememberLazyListState()
     LaunchedEffect(chamberChatMessages.size) {
         if (chamberChatMessages.isNotEmpty()) chamberChatListState.animateScrollToItem(chamberChatMessages.lastIndex)
     }
     val context = LocalContext.current
     LaunchedEffect(role, user.optString("id")) {
-        if (role == "CHAMBER") ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
-            chamberAnnouncements = it.optJSONArray("announcements").objects()
-        }, onError = {})
+        if (role == "CHAMBER") {
+            ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
+                chamberAnnouncements = it.optJSONArray("announcements").objects()
+            }, onError = {})
+            loadChamberInquiries()
+        }
         if (role in listOf("CONSULTANT", "ADVOCATE")) {
             ApiClient.call("GET", "/api/consultant/chamber-announcements", onSuccess = {
                 chamberAnnouncements = it.optJSONArray("announcements").objects()
@@ -2708,6 +2718,29 @@ private fun ChambersScreen(
                 membershipDues = it.optJSONObject("dues")
             }, onError = {})
         }
+    }
+    fun loadChamberInquiries() {
+        if (role != "CHAMBER") return
+        ApiClient.call("GET", "/api/chamber/inquiries", onSuccess = {
+            chamberInquiries = it.optJSONArray("inquiries").objects()
+        }, onError = { announcementStatus = it })
+    }
+    fun openPublicChamber(chamber: JSONObject) {
+        val chamberId = chamber.optString("id")
+        if (chamberId.isBlank()) return
+        selectedPublicChamber = chamber
+        publicChamberMembers = emptyList()
+        publicChamberLoading = true
+        publicInquirySubject = ""
+        publicInquiryMessage = ""
+        publicInquiryStatus = ""
+        ApiClient.call("GET", "/api/chambers/$chamberId/members", onSuccess = {
+            publicChamberMembers = it.optJSONArray("members").objects()
+            publicChamberLoading = false
+        }, onError = {
+            publicInquiryStatus = it
+            publicChamberLoading = false
+        })
     }
     fun openChamberChat(consultantId: String, consultant: JSONObject) {
         chamberChatConsultant = consultant
@@ -2921,6 +2954,51 @@ private fun ChambersScreen(
                         }
                     }
                 }
+                item { Text("Обращения клиентов непосредственно в палату", color = Navy, fontWeight = FontWeight.Bold) }
+                if (chamberInquiries.isEmpty()) {
+                    item { Text("Прямых обращений пока нет.", color = Color.Gray, fontSize = 12.sp) }
+                }
+                items(chamberInquiries, key = { it.optString("id") }) { inquiry ->
+                    var responseText by remember(inquiry.optString("id")) { mutableStateOf("") }
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(inquiry.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
+                            Text("Клиент: " + inquiry.optString("client_name"), color = Blue, fontSize = 12.sp)
+                            Text("Дата: " + formatTimestamp(inquiry.optString("created_at")), color = Color.Gray, fontSize = 10.sp)
+                            Text(inquiry.optString("message"), fontSize = 13.sp)
+                            Text("Статус: " + statusLabel(inquiry.optString("status")), color = Blue, fontSize = 12.sp)
+                            if (inquiry.optString("chamber_response").isNotBlank()) {
+                                Divider()
+                                Text("Ответ палаты", color = Navy, fontWeight = FontWeight.Bold)
+                                Text(inquiry.optString("chamber_response"), fontSize = 13.sp)
+                            } else {
+                                OutlinedTextField(
+                                    value = responseText,
+                                    onValueChange = { responseText = it.take(5000) },
+                                    label = { Text("Ответ клиенту") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 2
+                                )
+                                Button(
+                                    onClick = {
+                                        ApiClient.call(
+                                            "PATCH",
+                                            "/api/chamber/inquiries/" + inquiry.optString("id") + "/response",
+                                            JSONObject().put("response", responseText.trim()),
+                                            onSuccess = {
+                                                announcementStatus = it.optString("message")
+                                                loadChamberInquiries()
+                                            },
+                                            onError = { announcementStatus = it }
+                                        )
+                                    },
+                                    enabled = responseText.trim().length >= 10,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Отправить ответ клиенту") }
+                            }
+                        }
+                    }
+                }
             }
         } else if (isConsultant) {
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3008,8 +3086,11 @@ private fun ChambersScreen(
         } else {
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(chambers, key = { it.optString("id") }) { chamber ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { openPublicChamber(chamber) },
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
                             val score = if (chamber.isNull("chamber_rating")) null else chamber.optDouble("chamber_rating")
@@ -3021,12 +3102,108 @@ private fun ChambersScreen(
                             Text(if (resolutionRate == null) "Завершённых рассмотрений жалоб пока нет" else
                                 "Жалобы: "+chamber.optInt("resolved_complaints")+" решено из "+chamber.optInt("closed_complaints")+" завершённых ("+String.format(Locale.US,"%.1f",resolutionRate)+"%)",
                                 color = Color.Gray, fontSize = 11.sp)
+                            OutlinedButton(onClick = { openPublicChamber(chamber) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Открыть членов палаты и написать обращение")
+                            }
                         }
                     }
                 }
                 if (chambers.isEmpty()) item { Text("Палаты пока не зарегистрированы.", color = Color.Gray) }
             }
         }
+    }
+    selectedPublicChamber?.let { chamber ->
+        AlertDialog(
+            onDismissRequest = { selectedPublicChamber = null },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
+                    Text(chamber.optString("region"), color = Color.Gray, fontSize = 11.sp)
+                }
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Члены палаты", color = Navy, fontWeight = FontWeight.Bold)
+                    if (publicChamberLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!publicChamberLoading && publicChamberMembers.isEmpty()) {
+                        Text("Подтверждённые действующие члены палаты не найдены.", color = Color.Gray, fontSize = 12.sp)
+                    }
+                    publicChamberMembers.forEach { member ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Pale), shape = RoundedCornerShape(12.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(member.optString("full_name"), color = Navy, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (member.optString("role") == "ADVOCATE") "Адвокат" else "Юридический консультант",
+                                    color = Blue, fontSize = 11.sp
+                                )
+                                Text("Стаж: " + member.optInt("experience_years") + " лет", color = Color.Gray, fontSize = 11.sp)
+                                val city = member.optString("city").takeUnless { it.isBlank() || it == "null" }
+                                val region = member.optString("region").takeUnless { it.isBlank() || it == "null" }
+                                Text("Местонахождение: " + (city ?: region ?: "не указано"), color = Color.Gray, fontSize = 11.sp)
+                                val specialties = member.optJSONArray("specialties")
+                                if (specialties != null && specialties.length() > 0) {
+                                    Text(
+                                        "Специализация: " + (0 until specialties.length()).joinToString(", ") { specialties.optString(it) },
+                                        color = Color.Gray, fontSize = 11.sp
+                                    )
+                                }
+                                Text(
+                                    "Проверка палатой: " + verificationStatusLabel(member.optString("verification_status")),
+                                    color = if (member.optString("verification_status") == "VERIFIED") Color(0xFF16804A) else Color(0xFFB7791F),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                    Divider()
+                    Text("Обращение в палату", color = Navy, fontWeight = FontWeight.Bold)
+                    Text("Ваше обращение будет направлено представителям выбранной палаты, а не отдельному юристу.", color = Color.Gray, fontSize = 11.sp)
+                    OutlinedTextField(
+                        value = publicInquirySubject,
+                        onValueChange = { publicInquirySubject = it.take(180) },
+                        label = { Text("Тема обращения") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = publicInquiryMessage,
+                        onValueChange = { publicInquiryMessage = it.take(5000) },
+                        label = { Text("Текст обращения") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 3
+                    )
+                    if (publicInquiryStatus.isNotBlank()) {
+                        Text(publicInquiryStatus, color = Blue, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val chamberId = chamber.optString("id")
+                        ApiClient.call(
+                            "POST",
+                            "/api/chambers/$chamberId/inquiries",
+                            JSONObject().put("subject", publicInquirySubject.trim()).put("message", publicInquiryMessage.trim()),
+                            onSuccess = {
+                                publicInquiryStatus = it.optString("message", "Обращение направлено в палату.")
+                                publicInquirySubject = ""
+                                publicInquiryMessage = ""
+                            },
+                            onError = { publicInquiryStatus = it }
+                        )
+                    },
+                    enabled = !publicChamberLoading && publicInquirySubject.trim().length >= 3 &&
+                        publicInquiryMessage.trim().length >= 10
+                ) { Text("Отправить обращение") }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedPublicChamber = null }) { Text("Закрыть") }
+            }
+        )
     }
     selectedConsultant?.let { consultant ->
         val consultantId = consultant.optString("consultant_id").ifBlank { consultant.optString("id") }
