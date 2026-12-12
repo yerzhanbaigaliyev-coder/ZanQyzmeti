@@ -574,6 +574,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var documentsTitle by remember { mutableStateOf("Документы профиля") }
     var profileDocuments by remember { mutableStateOf(emptyList<JSONObject>()) }
     var createRequest by remember { mutableStateOf(false) }
+    var directOrderConsultant by remember { mutableStateOf<JSONObject?>(null) }
     var knowledgeArticles by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedArticle by remember { mutableStateOf<JSONObject?>(null) }
     var consultationBookings by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -1079,8 +1080,10 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                         "Консультанты" -> ConsultantDirectoryScreen(
                             consultants = publicConsultants,
                             currentUserId = user!!.optString("id"),
+                            currentUserRole = user!!.optString("role"),
                             onRefresh = ::reload,
-                            onMessage = ::startDirectChat
+                            onMessage = ::startDirectChat,
+                            onOrder = { professional -> directOrderConsultant = professional }
                         )
                         "Рейтинг специалистов" -> ProfessionalRankingScreen(
                             rankings = professionalRankings,
@@ -1372,6 +1375,30 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                         ApiClient.call("POST", "/api/requests", body,
                             onSuccess = { createRequest = false; statusText = "Заявка опубликована."; reload() },
                             onError = ::notifyError)
+                    }
+                )
+            }
+            directOrderConsultant?.let { professional ->
+                DirectOrderDialog(
+                    consultant = professional,
+                    onDismiss = { directOrderConsultant = null },
+                    onSubmit = { body ->
+                        busy = true
+                        ApiClient.call(
+                            "POST",
+                            "/api/consultants/${professional.optString("id")}/orders",
+                            body,
+                            onSuccess = { response ->
+                                directOrderConsultant = null
+                                busy = false
+                                statusText = response.optString(
+                                    "message",
+                                    "Заказ направлен выбранному специалисту."
+                                )
+                                tab = "Заявки"
+                            },
+                            onError = ::notifyError
+                        )
                     }
                 )
             }
@@ -4221,6 +4248,113 @@ private fun CreateRequestDialog(onDismiss: () -> Unit, onSubmit: (JSONObject) ->
 }
 
 @Composable
+private fun DirectOrderDialog(
+    consultant: JSONObject,
+    onDismiss: () -> Unit,
+    onSubmit: (JSONObject) -> Unit
+) {
+    var title by remember(consultant.optString("id")) { mutableStateOf("") }
+    var description by remember(consultant.optString("id")) { mutableStateOf("") }
+    var category by remember(consultant.optString("id")) { mutableStateOf("") }
+    var min by remember(consultant.optString("id")) { mutableStateOf("") }
+    var max by remember(consultant.optString("id")) { mutableStateOf("") }
+    var region by remember(consultant.optString("id")) {
+        mutableStateOf(
+            consultant.optString("city").takeUnless { it.isBlank() || it == "null" }
+                ?: consultant.optString("region").takeUnless { it.isBlank() || it == "null" }
+                ?: ""
+        )
+    }
+    var serviceFormat by remember(consultant.optString("id")) { mutableStateOf("ANY") }
+    val professionalTitle = if (consultant.optString("professional_role") == "ADVOCATE") "адвокату" else "юридическому консультанту"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Прямой заказ специалисту") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 440.dp).imePadding().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Text("Вы выбрали ${consultant.optString("full_name")}", color = Navy, fontWeight = FontWeight.Bold)
+                Text(
+                    "Заказ будет направлен выбранному $professionalTitle и не появится в общем списке открытых заявок.",
+                    color = Color.Gray,
+                    fontSize = 11.sp
+                )
+                OutlinedTextField(
+                    title, { title = it.take(220) },
+                    label = { Text("Кратко опишите задачу") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    category, { category = it.take(100) },
+                    label = { Text("Категория права") },
+                    placeholder = { Text("Например: семейное право") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    description, { description = it.take(8000) },
+                    label = { Text("Описание задачи (не менее 30 символов)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 5
+                )
+                OutlinedTextField(
+                    min, { min = it.filter(Char::isDigit).take(12) },
+                    label = { Text("Минимальный бюджет, ₸") },
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    max, { max = it.filter(Char::isDigit).take(12) },
+                    label = { Text("Максимальный бюджет, ₸") },
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    region, { region = it.take(160) },
+                    label = { Text("Город / регион") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Text("Формат оказания услуги", color = Navy, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = serviceFormat == "ANY", onClick = { serviceFormat = "ANY" }, label = { Text("Любой") })
+                    FilterChip(selected = serviceFormat == "ONLINE", onClick = { serviceFormat = "ONLINE" }, label = { Text("Онлайн") })
+                    FilterChip(selected = serviceFormat == "OFFLINE", onClick = { serviceFormat = "OFFLINE" }, label = { Text("Офлайн") })
+                }
+                Text("Бюджет можно не указывать. После отправки заказ появится в разделе «Заявки» у вас и выбранного специалиста.", color = Color.Gray, fontSize = 10.sp)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val body = JSONObject()
+                        .put("title", title.trim())
+                        .put("description", description.trim())
+                        .put("category", category.trim())
+                        .put("region", if (region.isBlank()) JSONObject.NULL else region.trim())
+                        .put("budgetMin", min.toLongOrNull() ?: JSONObject.NULL)
+                        .put("budgetMax", max.toLongOrNull() ?: JSONObject.NULL)
+                        .put("serviceFormat", serviceFormat)
+                    onSubmit(body)
+                },
+                enabled = title.trim().length >= 5 &&
+                    description.trim().length >= 30 &&
+                    category.trim().length >= 2 &&
+                    (min.isBlank() || max.isBlank() || (min.toLongOrNull() ?: Long.MAX_VALUE) <= (max.toLongOrNull() ?: -1L))
+            ) { Text("Направить выбранному юристу") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+}
+
+@Composable
 private fun ProposalDialog(request: JSONObject, onDismiss: () -> Unit, onSubmit: (JSONObject) -> Unit) {
     var price by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -4447,8 +4581,10 @@ private fun ProfessionalRankingScreen(
 private fun ConsultantDirectoryScreen(
     consultants: List<JSONObject>,
     currentUserId: String,
+    currentUserRole: String,
     onRefresh: () -> Unit,
-    onMessage: (JSONObject) -> Unit
+    onMessage: (JSONObject) -> Unit,
+    onOrder: (JSONObject) -> Unit
 ) {
     var selectedCity by remember { mutableStateOf<String?>(null) }
     val cityGroups = consultants.groupBy { item ->
@@ -4541,7 +4677,7 @@ private fun ConsultantDirectoryScreen(
                         Text("В этом городе пока нет юридических консультантов.", color = Color.Gray, fontSize = 11.sp)
                     }
                     items(legalConsultants, key = { "consultant-" + it.optString("id") }) { person ->
-                        ConsultantDirectoryCard(person, currentUserId, onMessage)
+                        ConsultantDirectoryCard(person, currentUserId, currentUserRole == "CLIENT", onMessage, onOrder)
                     }
                     item {
                         Text("Адвокаты (${advocates.size})", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -4550,7 +4686,7 @@ private fun ConsultantDirectoryScreen(
                         Text("В этом городе пока нет адвокатов.", color = Color.Gray, fontSize = 11.sp)
                     }
                     items(advocates, key = { "advocate-" + it.optString("id") }) { person ->
-                        ConsultantDirectoryCard(person, currentUserId, onMessage)
+                        ConsultantDirectoryCard(person, currentUserId, currentUserRole == "CLIENT", onMessage, onOrder)
                     }
                 }
             }
@@ -4559,7 +4695,13 @@ private fun ConsultantDirectoryScreen(
 }
 
 @Composable
-private fun ConsultantDirectoryCard(consultant: JSONObject, currentUserId: String, onMessage: (JSONObject) -> Unit) {
+private fun ConsultantDirectoryCard(
+    consultant: JSONObject,
+    currentUserId: String,
+    canOrder: Boolean,
+    onMessage: (JSONObject) -> Unit,
+    onOrder: (JSONObject) -> Unit
+) {
     var avatar by remember(consultant.optString("id")) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var expanded by remember(consultant.optString("id")) { mutableStateOf(false) }
     var docs by remember(consultant.optString("id")) { mutableStateOf(emptyList<JSONObject>()) }
@@ -4626,6 +4768,32 @@ private fun ConsultantDirectoryCard(consultant: JSONObject, currentUserId: Strin
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF128C4A))
                 ) { Text("Написать специалисту", fontWeight = FontWeight.Bold) }
+            }
+            if (canOrder && id != currentUserId) {
+                val canPlaceOrder = verificationStatus == "VERIFIED" &&
+                    consultant.optString("public_status", "AVAILABLE") == "AVAILABLE"
+                Button(
+                    onClick = { onOrder(consultant) },
+                    enabled = canPlaceOrder,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Red)
+                ) {
+                    Text(
+                        if (canPlaceOrder) "Заказать услугу напрямую"
+                        else if (verificationStatus != "VERIFIED") "Заказ после проверки профиля"
+                        else "Специалист не принимает заказы",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (!canPlaceOrder) {
+                    Text(
+                        if (verificationStatus != "VERIFIED") "Палата ещё не подтвердила профиль этого специалиста."
+                        else "Специалист временно отключил приём новых заказов.",
+                        color = Color.Gray,
+                        fontSize = 10.sp
+                    )
+                }
             }
             OutlinedButton(onClick = {
                 expanded = !expanded
