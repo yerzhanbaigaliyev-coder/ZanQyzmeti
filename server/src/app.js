@@ -2746,6 +2746,7 @@ app.delete('/api/account', requireAuth, requireRole('CLIENT','CONSULTANT','ADVOC
       [user.id, chamberIdList]
     );
     await client.query('DELETE FROM service_message_attachments WHERE uploaded_by=$1', [user.id]);
+    await client.query('DELETE FROM service_messages WHERE sender_id=$1', [user.id]);
     await client.query('DELETE FROM app_notifications WHERE user_id=$1', [user.id]);
     await client.query('DELETE FROM push_tokens WHERE user_id=$1', [user.id]);
     await client.query('DELETE FROM ai_conversations WHERE user_id=$1', [user.id]);
@@ -3026,7 +3027,9 @@ app.post('/api/consultations/book', requireAuth, requireRole('CLIENT'), asyncRou
 app.get('/api/consultations/mine', requireAuth, asyncRoute(async (req,res) => {
   if(!['CLIENT','CONSULTANT','ADVOCATE'].includes(req.user.role)) return res.status(403).json({error:'ROLE_FORBIDDEN'});
   const column=req.user.role==='CLIENT'?'b.client_id':'b.consultant_id';
-  const result=await pool.query(`SELECT b.id,b.topic,b.status,b.created_at,b.client_id,b.consultant_id,cl.full_name AS client_name,co.full_name AS consultant_name,
+  const result=await pool.query(`SELECT b.id,b.topic,b.status,b.created_at,b.client_id,b.consultant_id,
+    cl.full_name AS client_name,cl.deleted_at AS client_deleted_at,
+    co.full_name AS consultant_name,co.deleted_at AS consultant_deleted_at,
     s.starts_at,s.ends_at,s.service_format,s.location FROM consultation_bookings b JOIN consultation_slots s ON s.id=b.slot_id
     JOIN users cl ON cl.id=b.client_id JOIN users co ON co.id=b.consultant_id WHERE ${column}=$1 ORDER BY s.starts_at DESC LIMIT 200`,[req.user.id]);
   res.json({bookings:result.rows});
