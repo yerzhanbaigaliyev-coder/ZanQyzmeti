@@ -381,6 +381,8 @@ private fun verificationStatusLabel(value: String): String = when (value.upperca
 
 private fun statusLabel(value: String): String = when (value.uppercase(Locale.ROOT)) {
     "NEW" -> "Новая"
+    "ANSWERED" -> "Ответ палаты направлен"
+    "IN_REVIEW" -> "На рассмотрении"
     "UNDER_REVIEW" -> "На рассмотрении"
     "RESOLVED" -> "Рассмотрена"
     "REJECTED", "DECLINED" -> "Отклонено"
@@ -2694,6 +2696,7 @@ private fun ChambersScreen(
     var chamberInquiries by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedPublicChamber by remember { mutableStateOf<JSONObject?>(null) }
     var publicChamberMembers by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var publicChamberInquiries by remember { mutableStateOf(emptyList<JSONObject>()) }
     var publicChamberLoading by remember { mutableStateOf(false) }
     var publicInquirySubject by remember { mutableStateOf("") }
     var publicInquiryMessage by remember { mutableStateOf("") }
@@ -2731,6 +2734,7 @@ private fun ChambersScreen(
         if (chamberId.isBlank()) return
         selectedPublicChamber = chamber
         publicChamberMembers = emptyList()
+        publicChamberInquiries = emptyList()
         publicChamberLoading = true
         publicInquirySubject = ""
         publicInquiryMessage = ""
@@ -2742,6 +2746,9 @@ private fun ChambersScreen(
             publicInquiryStatus = it
             publicChamberLoading = false
         })
+        ApiClient.call("GET", "/api/my/chamber-inquiries?chamberId=$chamberId", onSuccess = {
+            publicChamberInquiries = it.optJSONArray("inquiries").objects()
+        }, onError = { publicInquiryStatus = it })
     }
     fun openChamberChat(consultantId: String, consultant: JSONObject) {
         chamberChatConsultant = consultant
@@ -3179,6 +3186,27 @@ private fun ChambersScreen(
                     if (publicInquiryStatus.isNotBlank()) {
                         Text(publicInquiryStatus, color = Blue, fontSize = 11.sp)
                     }
+                    if (publicChamberInquiries.isNotEmpty()) {
+                        Divider()
+                        Text("Ваши обращения в эту палату", color = Navy, fontWeight = FontWeight.Bold)
+                        publicChamberInquiries.forEach { inquiry ->
+                            Card(colors = CardDefaults.cardColors(containerColor = Pale), shape = RoundedCornerShape(12.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(inquiry.optString("subject"), color = Navy, fontWeight = FontWeight.Bold)
+                                    Text("Статус: " + statusLabel(inquiry.optString("status")), color = Blue, fontSize = 11.sp)
+                                    Text("Отправлено: " + formatTimestamp(inquiry.optString("created_at")), color = Color.Gray, fontSize = 10.sp)
+                                    if (inquiry.optString("chamber_response").isNotBlank()) {
+                                        Divider()
+                                        Text("Ответ палаты", color = Navy, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(inquiry.optString("chamber_response"), fontSize = 12.sp)
+                                        Text("Ответ от: " + formatTimestamp(inquiry.optString("responded_at")), color = Color.Gray, fontSize = 10.sp)
+                                    } else {
+                                        Text("Ожидается ответ палаты.", color = Color.Gray, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -3193,6 +3221,9 @@ private fun ChambersScreen(
                                 publicInquiryStatus = it.optString("message", "Обращение направлено в палату.")
                                 publicInquirySubject = ""
                                 publicInquiryMessage = ""
+                                ApiClient.call("GET", "/api/my/chamber-inquiries?chamberId=$chamberId", onSuccess = {
+                                    publicChamberInquiries = it.optJSONArray("inquiries").objects()
+                                }, onError = { publicInquiryStatus = it })
                             },
                             onError = { publicInquiryStatus = it }
                         )
