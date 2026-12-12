@@ -920,6 +920,72 @@ app.get('/api/chambers', asyncRoute(async (_req, res) => {
 }));
 
 
+
+app.get('/api/chambers/:id/members', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'INVALID_CHAMBER_ID', message: 'Некорректный идентификатор палаты.' });
+  }
+  const chamber = await pool.query(
+    "SELECT id, name FROM chambers WHERE id=$1 AND status <> 'INACTIVE'",
+    [req.params.id]
+  );
+  if (!chamber.rows[0]) {
+    return res.status(404).json({ error: 'CHAMBER_NOT_FOUND', message: 'Палата не найдена или неактивна.' });
+  }
+  const members = await pool.query(
+    `SELECT u.id, u.full_name, u.role, cp.city, cp.region, cp.registration_number,
+            cp.experience_years, cp.specialties, cp.verification_status
+     FROM consultant_profiles cp
+     JOIN users u ON u.id=cp.user_id
+     WHERE cp.chamber_id=$1 AND cp.membership_status='ACTIVE'
+       AND cp.verification_status='VERIFIED'
+       AND u.role IN ('CONSULTANT','ADVOCATE') AND u.status='ACTIVE'
+     ORDER BY u.full_name`,
+    [req.params.id]
+  );
+  res.json({ chamber: chamber.rows[0], members: members.rows });
+}));
+
+app.post('/api/chambers/:id/inquiries', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'INVALID_CHAMBER_ID', message: 'Некорректный идентификатор палаты.' });
+  }
+  const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (subject.length < 3 || subject.length > 180 || message.length < 10 || message.length > 5000) {
+    return res.status(400).json({
+      error: 'INVALID_CHAMBER_INQUIRY',
+      message: 'Укажите тему от 3 до 180 символов и текст обращения от 10 до 5000 символов.'
+    });
+  }
+  const chamber = await pool.query(
+    "SELECT id, name FROM chambers WHERE id=$1 AND status <> 'INACTIVE'",
+    [req.params.id]
+  );
+  if (!chamber.rows[0]) {
+    return res.status(404).json({ error: 'CHAMBER_NOT_FOUND', message: 'Палата не найдена или неактивна.' });
+  }
+  const created = await pool.query(
+    `INSERT INTO chamber_inquiries(chamber_id,client_id,subject,message)
+     VALUES($1,$2,$3,$4)
+     RETURNING id,chamber_id,client_id,subject,message,status,created_at`,
+    [req.params.id, req.user.id, subject, message]
+  );
+  await pool.query(
+    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+     SELECT u.id,'CHAMBER_INQUIRY','Новое обращение клиента в палату',$2,'CHAMBER_INQUIRY',$3
+     FROM users u WHERE u.role='CHAMBER' AND u.chamber_id=$1 AND u.status='ACTIVE'`,
+    [req.params.id, 'Поступило новое обращение: ' + subject, created.rows[0].id]
+  );
+  await audit(req.user.id, 'CHAMBER_INQUIRY_SUBMITTED', 'CHAMBER_INQUIRY', created.rows[0].id, {
+    chamberId: req.params.id
+  });
+  res.status(201).json({
+    inquiry: created.rows[0],
+    message: 'Обращение успешно направлено в выбранную палату.'
+  });
+}));
+
 /* Private direct conversation between a chamber and its active member consultant. */
 async function chamberConsultantPair(chamberId, consultantId) {
   const result = await pool.query(
@@ -2074,6 +2140,49 @@ app.get('/api/chamber/complaints', requireAuth, requireRole('CHAMBER'), asyncRou
     [req.user.chamber_id]
   );
   res.json({ complaints: result.rows });
+}));
+
+
+app.get('/api/chamber/inquiries', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) {
+    return res.status(403).json({ error: 'CHAMBER_NOT_LINKED', message: 'Учётная запись не привязана к палате.' });
+  }
+  const result = await pool.query(
+    `SELECT i.id,i.subject,i.message,i.status,i.chamber_response,i.created_at,i.responded_at,
+            client.id AS client_id,client.full_name AS client_name,client.phone AS client_phone
+     FROM chamber_inquiries i
+     JOIN users client ON client.id=i.client_id
+     WHERE i.chamber_id=$1
+     ORDER BY CASE WHEN i.status='NEW' THEN 0 ELSE 1 END,i.created_at DESC`,
+    [req.user.chamber_id]
+  );
+  res.json({ inquiries: result.rows });
+}));
+
+app.patch('/api/chamber/inquiries/:id/response', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
+  if (!req.user.chamber_id) {
+    return res.status(403).json({ error: 'CHAMBER_NOT_LINKED', message: 'Учётная запись не привязана к палате.' });
+  }
+  const response = typeof req.body?.response === 'string' ? req.body.response.trim() : '';
+  if (response.length < 10 || response.length > 5000) {
+    return res.status(400).json({ error: 'INVALID_CHAMBER_RESPONSE', message: 'Ответ должен содержать от 10 до 5000 символов.' });
+  }
+  const updated = await pool.query(
+    `UPDATE chamber_inquiries
+     SET chamber_response=$3,status='ANSWERED',responded_by=$4,responded_at=NOW(),updated_at=NOW()
+     WHERE id=$1 AND chamber_id=$2
+     RETURNING id,client_id,chamber_id,subject,status,chamber_response,responded_at`,
+    [req.params.id, req.user.chamber_id, response, req.user.id]
+  );
+  const inquiry = updated.rows[0];
+  if (!inquiry) return res.status(404).json({ error: 'INQUIRY_NOT_FOUND', message: 'Обращение не найдено в вашей палате.' });
+  await pool.query(
+    `INSERT INTO app_notifications(user_id,type,title,body,entity_type,entity_id)
+     VALUES($1,'CHAMBER_INQUIRY_ANSWER','Палата ответила на ваше обращение',$2,'CHAMBER_INQUIRY',$3)`,
+    [inquiry.client_id, 'Ответ по обращению «' + inquiry.subject + '» доступен в разделе «Палаты».', inquiry.id]
+  );
+  await audit(req.user.id, 'CHAMBER_INQUIRY_ANSWERED', 'CHAMBER_INQUIRY', inquiry.id);
+  res.json({ inquiry, message: 'Ответ направлен клиенту.' });
 }));
 
 app.patch('/api/chamber/complaints/:id', requireAuth, requireRole('CHAMBER'), asyncRoute(async (req, res) => {
