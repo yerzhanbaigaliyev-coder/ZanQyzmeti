@@ -2269,6 +2269,10 @@ private fun ConsultationsScreen(
                         Text(if(role=="CLIENT")"Консультант: ${booking.optString("consultant_name")}" else "Клиент: ${booking.optString("client_name")}",fontWeight=FontWeight.Bold,color=Navy)
                         Text(booking.optString("topic"))
                         Text("${formatTimestamp(booking.optString("starts_at"))} · ${statusLabel(booking.optString("status"))}",fontSize=12.sp,color=Blue)
+                        val counterpartDeletedAt = if (role == "CLIENT") booking.optString("consultant_deleted_at") else booking.optString("client_deleted_at")
+                        if (counterpartDeletedAt.isNotBlank() && counterpartDeletedAt != "null") {
+                            Text("Профиль удалён · ${formatTimestamp(counterpartDeletedAt)}", color = Red, fontSize = 11.sp)
+                        }
                         if(role in listOf("CONSULTANT","ADVOCATE")&&booking.optString("status")=="PENDING") Row {
                             TextButton(onClick={onRespond(booking.optString("id"),"CONFIRMED")}){Text("Подтвердить")}
                             TextButton(onClick={onRespond(booking.optString("id"),"CANCELLED")}){Text("Отменить")}
@@ -4160,7 +4164,7 @@ private fun ProfileScreen(
             title = { Text("Удаление профиля") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Профиль будет деактивирован, личные данные обезличены. Договоры и история услуг сохранятся. Для продолжения введите пароль.")
+                    Text("Личные данные, фото, документы, личные переписки и созданные вами заявки будут удалены. В историях других пользователей останется только обезличенная отметка об удалении с датой и временем. Для продолжения введите пароль.")
                     OutlinedTextField(deletePassword, { deletePassword = it }, label = { Text("Ваш пароль") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                 }
             },
@@ -4178,7 +4182,7 @@ private fun ProfileScreen(
         AlertDialog(
             onDismissRequest = { showFinalDeleteConfirmation = false; showDeleteAccount = true },
             title = { Text("Вы действительно хотите удалить профиль?") },
-            text = { Text("Это действие необратимо: аккаунт будет деактивирован, а личные данные обезличены. Договоры и история услуг сохранятся. Для подтверждения действия потребуется указанный вами пароль.") },
+            text = { Text("Это действие необратимо. Личные данные, фотографии, документы, переписки и ваши заявки будут удалены. В связанных историях других пользователей останется обезличенная запись «Профиль удалён» с датой и временем. Для подтверждения потребуется пароль.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -4451,6 +4455,7 @@ private fun MessagesScreen(
                     val roleName = when (item.optString("other_role")) {
                         "ADVOCATE" -> "Адвокат"
                         "CHAMBER" -> "Представитель палаты"
+                        "CLIENT" -> "Клиент"
                         else -> "Юридический консультант"
                     }
                     Card(
