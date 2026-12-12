@@ -2703,6 +2703,13 @@ private fun ChambersScreen(
         if (chamberChatMessages.isNotEmpty()) chamberChatListState.animateScrollToItem(chamberChatMessages.lastIndex)
     }
     val context = LocalContext.current
+    fun loadChamberInquiries() {
+        if (role != "CHAMBER") return
+        ApiClient.call("GET", "/api/chamber/inquiries", onSuccess = {
+            chamberInquiries = it.optJSONArray("inquiries").objects()
+        }, onError = { announcementStatus = it })
+    }
+
     LaunchedEffect(role, user.optString("id")) {
         if (role == "CHAMBER") {
             ApiClient.call("GET", "/api/chamber/announcements", onSuccess = {
@@ -2718,12 +2725,6 @@ private fun ChambersScreen(
                 membershipDues = it.optJSONObject("dues")
             }, onError = {})
         }
-    }
-    fun loadChamberInquiries() {
-        if (role != "CHAMBER") return
-        ApiClient.call("GET", "/api/chamber/inquiries", onSuccess = {
-            chamberInquiries = it.optJSONArray("inquiries").objects()
-        }, onError = { announcementStatus = it })
     }
     fun openPublicChamber(chamber: JSONObject) {
         val chamberId = chamber.optString("id")
