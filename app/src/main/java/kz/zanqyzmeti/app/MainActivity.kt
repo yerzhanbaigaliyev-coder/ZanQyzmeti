@@ -2958,6 +2958,7 @@ private fun ChambersScreen(
         }
     }
     fun openPublicChamber(chamber: JSONObject) {
+        if (chamber.optString("deleted_at").isNotBlank() && chamber.optString("deleted_at") != "null") return
         val chamberId = chamber.optString("id")
         if (chamberId.isBlank()) return
         selectedPublicChamber = chamber
@@ -3308,11 +3309,16 @@ private fun ChambersScreen(
                             Text(if (score == null) "Рейтинг: пока нет данных" else String.format(Locale.US, "Рейтинг: %.1f/10", score) + "  " + "★".repeat(stars) + "☆".repeat(5-stars),
                                 color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Text("Решено жалоб: "+chamber.optInt("resolved_complaints")+" из "+chamber.optInt("closed_complaints"), color = Color.Gray, fontSize = 11.sp)
-                            when (current?.optString("status")) {
-                                "REQUESTED" -> Text("Заявка уже направлена", color = Blue)
-                                "ACTIVE" -> Text("Вы состоите в этой палате", color = Blue)
-                                "INVITED" -> Text("Палата отправила вам приглашение", color = Blue)
-                                else -> OutlinedButton(onClick = { onApplyMembership(chamber.optString("id")) }) { Text("Подать заявку на вступление") }
+                            val deletedAt = chamber.optString("deleted_at")
+                            if (deletedAt.isNotBlank() && deletedAt != "null") {
+                                Text("Профиль палаты удалён · ${formatTimestamp(deletedAt)}", color = Red, fontSize = 11.sp)
+                            } else {
+                                when (current?.optString("status")) {
+                                    "REQUESTED" -> Text("Заявка уже направлена", color = Blue)
+                                    "ACTIVE" -> Text("Вы состоите в этой палате", color = Blue)
+                                    "INVITED" -> Text("Палата отправила вам приглашение", color = Blue)
+                                    else -> OutlinedButton(onClick = { onApplyMembership(chamber.optString("id")) }) { Text("Подать заявку на вступление") }
+                                }
                             }
                         }
                     }
@@ -3323,23 +3329,31 @@ private fun ChambersScreen(
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(chambers, key = { it.optString("id") }) { chamber ->
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { openPublicChamber(chamber) },
+                        modifier = Modifier.fillMaxWidth().then(
+                            if (chamber.optString("deleted_at").isNotBlank() && chamber.optString("deleted_at") != "null") Modifier
+                            else Modifier.clickable { openPublicChamber(chamber) }
+                        ),
                         colors = CardDefaults.cardColors(containerColor = Color.White)
                     ) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(chamber.optString("name"), color = Navy, fontWeight = FontWeight.Bold)
                             Text(chamber.optString("region"), color = Color.Gray, fontSize = 12.sp)
-                            val score = if (chamber.isNull("chamber_rating")) null else chamber.optDouble("chamber_rating")
-                            val stars = if (score == null) 0 else ((score / 2.0) + 0.5).toInt().coerceIn(0,5)
-                            Text(if (score == null) "Рейтинг: пока нет данных" else String.format(Locale.US, "Рейтинг палаты: %.1f/10", score) + "  " + "★".repeat(stars) + "☆".repeat(5-stars),
-                                color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text("Члены палаты: "+chamber.optInt("member_count")+" · оценок членов: "+chamber.optInt("member_rating_count"), color = Color.Gray, fontSize = 11.sp)
-                            val resolutionRate = if (chamber.isNull("complaint_resolution_rate")) null else chamber.optDouble("complaint_resolution_rate")
-                            Text(if (resolutionRate == null) "Завершённых рассмотрений жалоб пока нет" else
-                                "Жалобы: "+chamber.optInt("resolved_complaints")+" решено из "+chamber.optInt("closed_complaints")+" завершённых ("+String.format(Locale.US,"%.1f",resolutionRate)+"%)",
-                                color = Color.Gray, fontSize = 11.sp)
-                            OutlinedButton(onClick = { openPublicChamber(chamber) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Открыть членов палаты и написать обращение")
+                            val deletedAt = chamber.optString("deleted_at")
+                            if (deletedAt.isNotBlank() && deletedAt != "null") {
+                                Text("Профиль палаты удалён · ${formatTimestamp(deletedAt)}", color = Red, fontSize = 11.sp)
+                            } else {
+                                val score = if (chamber.isNull("chamber_rating")) null else chamber.optDouble("chamber_rating")
+                                val stars = if (score == null) 0 else ((score / 2.0) + 0.5).toInt().coerceIn(0,5)
+                                Text(if (score == null) "Рейтинг: пока нет данных" else String.format(Locale.US, "Рейтинг палаты: %.1f/10", score) + "  " + "★".repeat(stars) + "☆".repeat(5-stars),
+                                    color = Color(0xFFB7791F), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Члены палаты: "+chamber.optInt("member_count")+" · оценок членов: "+chamber.optInt("member_rating_count"), color = Color.Gray, fontSize = 11.sp)
+                                val resolutionRate = if (chamber.isNull("complaint_resolution_rate")) null else chamber.optDouble("complaint_resolution_rate")
+                                Text(if (resolutionRate == null) "Завершённых рассмотрений жалоб пока нет" else
+                                    "Жалобы: "+chamber.optInt("resolved_complaints")+" решено из "+chamber.optInt("closed_complaints")+" завершённых ("+String.format(Locale.US,"%.1f",resolutionRate)+"%)",
+                                    color = Color.Gray, fontSize = 11.sp)
+                                OutlinedButton(onClick = { openPublicChamber(chamber) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Открыть членов палаты и написать обращение")
+                                }
                             }
                         }
                     }
