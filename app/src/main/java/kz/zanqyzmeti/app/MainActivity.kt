@@ -4770,8 +4770,10 @@ private fun ConsultantDirectoryCard(
                 ) { Text("Написать специалисту", fontWeight = FontWeight.Bold) }
             }
             if (canOrder && id != currentUserId) {
+                val professionalPublicStatus = consultant.optString("public_status")
+                    .takeUnless { it.isBlank() || it == "null" } ?: "AVAILABLE"
                 val canPlaceOrder = verificationStatus == "VERIFIED" &&
-                    consultant.optString("public_status", "AVAILABLE") == "AVAILABLE"
+                    professionalPublicStatus == "AVAILABLE"
                 Button(
                     onClick = { onOrder(consultant) },
                     enabled = canPlaceOrder,
