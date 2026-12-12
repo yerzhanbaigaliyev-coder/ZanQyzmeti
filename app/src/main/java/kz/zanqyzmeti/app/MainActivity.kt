@@ -1341,7 +1341,24 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                             },
                             onDeleteDocument = { id -> ApiClient.call("DELETE", "/api/profile-documents/$id", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
                             onDeleteAvatar = { ApiClient.call("DELETE", "/api/profile/avatar", JSONObject(), onSuccess = { statusText = it.optString("message"); reload() }, onError = ::notifyError) },
-                            onDeleteAccount = { password -> ApiClient.call("DELETE", "/api/account", JSONObject().put("password", password), onSuccess = { ApiClient.token = null; user = null; statusText = it.optString("message") }, onError = ::notifyError) },
+                            onDeleteAccount = { password ->
+                                busy = true
+                                ApiClient.call(
+                                    "DELETE",
+                                    "/api/account",
+                                    JSONObject().put("password", password),
+                                    onSuccess = { response ->
+                                        busy = false
+                                        val cleanupNote = if (response.optBoolean("storageCleanupPending"))
+                                            " Некоторые файлы в хранилище требуют дополнительной очистки."
+                                        else ""
+                                        statusText = response.optString("message") + cleanupNote
+                                        ApiClient.token = null
+                                        user = null
+                                    },
+                                    onError = ::notifyError
+                                )
+                            },
                             busy = busy
                         )
                         "Главная" -> HomeScreen(
