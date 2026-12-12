@@ -728,11 +728,11 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.match(retainedOrder.cancellation_reason, /Исполнитель удалил профиль/);
 
   // Chamber deletion keeps an anonymized chamber marker visible but detaches its members.
-  const deletedChamber = await api('/api/account', 'DELETE', { password }, selfChamberToken);
+  const deletedChamber = await api('/api/account', 'DELETE', { password: chamberPassword }, chamberToken);
   assert.equal(deletedChamber.status, 200);
   const chamberTombstone = await pool.query(
     'SELECT name,status,deleted_at,phone,email,registry_number FROM chambers WHERE id=$1',
-    [selfChamberId]
+    [chamberId]
   );
   assert.equal(chamberTombstone.rows[0].name, 'Профиль палаты удалён');
   assert.equal(chamberTombstone.rows[0].status, 'INACTIVE');
@@ -741,10 +741,19 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(chamberTombstone.rows[0].email, null);
   assert.equal(chamberTombstone.rows[0].registry_number, null);
   const visibleChambers = await api('/api/chambers');
-  assert.ok(visibleChambers.body.chambers.some((item) => item.id === selfChamberId && item.deleted_at));
+  assert.ok(visibleChambers.body.chambers.some((item) => item.id === chamberId && item.deleted_at));
   const memberAfterChamberDelete = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
   assert.equal(memberAfterChamberDelete.body.user.consultant_chamber_id, null);
   assert.equal(memberAfterChamberDelete.body.user.membership_status, 'NONE');
+
+  const deletedSelfChamber = await api('/api/account', 'DELETE', { password }, selfChamberToken);
+  assert.equal(deletedSelfChamber.status, 200);
+  const selfChamberTombstone = await pool.query(
+    'SELECT name,status,deleted_at FROM chambers WHERE id=$1',
+    [selfChamberId]
+  );
+  assert.equal(selfChamberTombstone.rows[0].name, 'Профиль палаты удалён');
+  assert.ok(selfChamberTombstone.rows[0].deleted_at);
 
   // Client deletion clears owned requests/documents/messages and leaves only a tombstone for other users.
   const clientToIndependentChat = await api('/api/direct-chats', 'POST', {
