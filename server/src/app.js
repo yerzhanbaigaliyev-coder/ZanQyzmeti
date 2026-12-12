@@ -946,6 +946,27 @@ app.get('/api/chambers/:id/members', requireAuth, requireRole('CLIENT'), asyncRo
   res.json({ chamber: chamber.rows[0], members: members.rows });
 }));
 
+app.get('/api/my/chamber-inquiries', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
+  const chamberId = typeof req.query.chamberId === 'string' ? req.query.chamberId.trim() : '';
+  if (chamberId && !/^[0-9a-f-]{36}$/i.test(chamberId)) {
+    return res.status(400).json({ error: 'INVALID_CHAMBER_ID', message: 'Некорректный идентификатор палаты.' });
+  }
+  const values = [req.user.id];
+  const chamberFilter = chamberId ? ' AND i.chamber_id=$2' : '';
+  if (chamberId) values.push(chamberId);
+  const result = await pool.query(
+    `SELECT i.id,i.chamber_id,i.subject,i.message,i.status,i.chamber_response,
+            i.created_at,i.responded_at,ch.name AS chamber_name
+     FROM chamber_inquiries i
+     JOIN chambers ch ON ch.id=i.chamber_id
+     WHERE i.client_id=$1${chamberFilter}
+     ORDER BY i.created_at DESC
+     LIMIT 100`,
+    values
+  );
+  res.json({ inquiries: result.rows });
+}));
+
 app.post('/api/chambers/:id/inquiries', requireAuth, requireRole('CLIENT'), asyncRoute(async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) {
     return res.status(400).json({ error: 'INVALID_CHAMBER_ID', message: 'Некорректный идентификатор палаты.' });
