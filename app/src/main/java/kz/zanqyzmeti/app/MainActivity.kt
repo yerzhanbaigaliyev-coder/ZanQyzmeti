@@ -550,6 +550,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
     var verificationQueue by remember { mutableStateOf(emptyList<JSONObject>()) }
     var consultantDirectory by remember { mutableStateOf(emptyList<JSONObject>()) }
     var publicConsultants by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var deletedPublicProfiles by remember { mutableStateOf(emptyList<JSONObject>()) }
     var rankingCategory by remember { mutableStateOf("CIVIL") }
     var professionalRankings by remember { mutableStateOf(emptyList<JSONObject>()) }
     var rankingMethodology by remember { mutableStateOf<JSONObject?>(null) }
@@ -717,7 +718,11 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                 }, onError = ::notifyError)
             tab == "Консультации" && current.optString("role") in listOf("CLIENT","CONSULTANT","ADVOCATE") ->
                 ApiClient.call("GET", "/api/consultations/mine", onSuccess = { consultationBookings = it.optJSONArray("bookings").objects()
-                    ApiClient.call("GET","/api/consultants",onSuccess={ publicConsultants=it.optJSONArray("consultants").objects(); busy=false },onError=::notifyError)
+                    ApiClient.call("GET","/api/consultants",onSuccess={
+                        publicConsultants=it.optJSONArray("consultants").objects()
+                        deletedPublicProfiles=it.optJSONArray("deletedProfiles").objects()
+                        busy=false
+                    },onError=::notifyError)
                 }, onError = ::notifyError)
             tab == "Сообщения" ->
                 ApiClient.call("GET", "/api/direct-chats", onSuccess = {
@@ -725,7 +730,11 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                     busy = false
                 }, onError = ::notifyError)
             tab == "Консультанты" ->
-                ApiClient.call("GET", "/api/consultants", onSuccess = { publicConsultants = it.optJSONArray("consultants").objects(); busy = false }, onError = ::notifyError)
+                ApiClient.call("GET", "/api/consultants", onSuccess = {
+                    publicConsultants = it.optJSONArray("consultants").objects()
+                    deletedPublicProfiles = it.optJSONArray("deletedProfiles").objects()
+                    busy = false
+                }, onError = ::notifyError)
             tab == "Заявки" && current.optString("role") in listOf("CLIENT", "CONSULTANT", "ADVOCATE") ->
                 ApiClient.call("GET", "/api/requests", onSuccess = {
                     requests = it.optJSONArray("requests").objects()
@@ -1079,6 +1088,7 @@ fun ZanQyzmetiApp(initialTab: String = "Главная") {
                         )
                         "Консультанты" -> ConsultantDirectoryScreen(
                             consultants = publicConsultants,
+                            deletedProfiles = deletedPublicProfiles,
                             currentUserId = user!!.optString("id"),
                             currentUserRole = user!!.optString("role"),
                             onRefresh = ::reload,
@@ -4416,7 +4426,10 @@ private fun MessagesScreen(
                         else -> "Юридический консультант"
                     }
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpen(item) },
+                        modifier = Modifier.fillMaxWidth().then(
+                            if (item.optString("other_deleted_at").isNotBlank() && item.optString("other_deleted_at") != "null") Modifier
+                            else Modifier.clickable { onOpen(item) }
+                        ),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = Color.White)
                     ) {
@@ -4438,8 +4451,14 @@ private fun MessagesScreen(
                                     color = Blue,
                                     fontSize = 10.sp
                                 )
+                                if (item.optString("other_deleted_at").isNotBlank() && item.optString("other_deleted_at") != "null") {
+                                    Text("Профиль удалён · ${formatTimestamp(item.optString("other_deleted_at"))}", color = Red, fontSize = 11.sp)
+                                }
                                 Text(
-                                    item.optString("last_message").ifBlank { "Начните переписку" },
+                                    item.optString("last_message").ifBlank {
+                                        if (item.optString("other_deleted_at").isNotBlank() && item.optString("other_deleted_at") != "null") "Переписка закрыта после удаления профиля"
+                                        else "Начните переписку"
+                                    },
                                     color = Color(0xFF68758A),
                                     fontSize = 12.sp,
                                     maxLines = 1
@@ -4580,6 +4599,7 @@ private fun ProfessionalRankingScreen(
 @Composable
 private fun ConsultantDirectoryScreen(
     consultants: List<JSONObject>,
+    deletedProfiles: List<JSONObject>,
     currentUserId: String,
     currentUserRole: String,
     onRefresh: () -> Unit,
@@ -4618,8 +4638,22 @@ private fun ConsultantDirectoryScreen(
             }
         }
         if (consultants.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Пока нет доступных специалистов.", color = Color.Gray)
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text("Пока нет доступных специалистов.", color = Color.Gray)
+                }
+                if (deletedProfiles.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        item { Text("Удалённые профили специалистов", color = Navy, fontWeight = FontWeight.Bold) }
+                        items(deletedProfiles, key = { "deleted-" + it.optString("id") }) { deleted ->
+                            DeletedProfessionalCard(deleted)
+                        }
+                    }
+                }
             }
         } else if (selectedCity == null) {
             LazyColumn(
@@ -4660,6 +4694,14 @@ private fun ConsultantDirectoryScreen(
                         }
                     }
                 }
+                if (deletedProfiles.isNotEmpty()) {
+                    item {
+                        Text("Удалённые профили специалистов", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    items(deletedProfiles, key = { "deleted-" + it.optString("id") }) { deleted ->
+                        DeletedProfessionalCard(deleted)
+                    }
+                }
             }
         } else {
             Column(Modifier.fillMaxSize()) {
@@ -4688,6 +4730,25 @@ private fun ConsultantDirectoryScreen(
                     items(advocates, key = { "advocate-" + it.optString("id") }) { person ->
                         ConsultantDirectoryCard(person, currentUserId, currentUserRole == "CLIENT", onMessage, onOrder)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeletedProfessionalCard(profile: JSONObject) {
+    val role = if (profile.optString("professional_role") == "ADVOCATE") "Адвокат" else "Юридический консультант"
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.size(42.dp).background(Pale, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = Color.Gray)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Профиль удалён", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(role, color = Color.Gray, fontSize = 10.sp)
+                    Text("Удаление: ${formatTimestamp(profile.optString("deleted_at"))}", color = Red, fontSize = 11.sp)
                 }
             }
         }
