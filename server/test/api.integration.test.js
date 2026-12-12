@@ -672,4 +672,118 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(pushRemoved.status, 200);
   assert.equal(pushRemoved.body.removed, true);
 
+  // A deleted advocate becomes a timestamped tombstone in other users' conversations and the public directory.
+  const advocateConversation = await api('/api/direct-chats', 'POST', { consultantId: advocateId }, clientToken);
+  assert.equal(advocateConversation.status, 201);
+  const advocateConversationId = advocateConversation.body.conversation.id;
+  const advocateMessage = await api('/api/direct-chats/' + advocateConversationId + '/messages', 'POST', {
+    body: 'Проверка очистки переписки после удаления аккаунта.'
+  }, clientToken);
+  assert.equal(advocateMessage.status, 201);
+
+  const deletedAdvocate = await api('/api/account', 'DELETE', { password }, advocateToken);
+  assert.equal(deletedAdvocate.status, 200);
+  assert.ok(deletedAdvocate.body.deletedAt);
+  assert.equal(Number.isNaN(Date.parse(deletedAdvocate.body.deletedAt)), false);
+  const advocateTombstone = await pool.query(
+    'SELECT full_name,phone,status,deleted_at,avatar_url FROM users WHERE id=$1',
+    [advocateId]
+  );
+  assert.equal(advocateTombstone.rows[0].full_name, 'Удалённый профиль');
+  assert.equal(advocateTombstone.rows[0].status, 'SUSPENDED');
+  assert.ok(advocateTombstone.rows[0].deleted_at);
+  assert.equal(advocateTombstone.rows[0].avatar_url, null);
+  const advocateProfileRemoved = await pool.query('SELECT user_id FROM consultant_profiles WHERE user_id=$1', [advocateId]);
+  assert.equal(advocateProfileRemoved.rowCount, 0);
+  const advocateChatsSeenByClient = await api('/api/direct-chats', 'GET', undefined, clientToken);
+  const advocateTombstoneChat = advocateChatsSeenByClient.body.conversations.find((item) => item.id === advocateConversationId);
+  assert.ok(advocateTombstoneChat);
+  assert.equal(advocateTombstoneChat.other_name, 'Удалённый профиль');
+  assert.ok(advocateTombstoneChat.other_deleted_at);
+  const advocateChatMessagesAfterDelete = await api('/api/direct-chats/' + advocateConversationId + '/messages', 'GET', undefined, clientToken);
+  assert.equal(advocateChatMessagesAfterDelete.status, 200);
+  assert.equal(advocateChatMessagesAfterDelete.body.messages.length, 0);
+  const messageToDeletedAdvocate = await api('/api/direct-chats/' + advocateConversationId + '/messages', 'POST', {
+    body: 'Сообщение после удаления профиля.'
+  }, clientToken);
+  assert.equal(messageToDeletedAdvocate.status, 410);
+  const publicDeletedProfessionals = await api('/api/consultants');
+  assert.ok(publicDeletedProfessionals.body.deletedProfiles.some((item) => item.id === advocateId && item.deleted_at));
+
+  // Deleting a consultant also removes their professional record and closes orders they had accepted.
+  const deletedConsultant = await api('/api/account', 'DELETE', { password }, consultantToken);
+  assert.equal(deletedConsultant.status, 200);
+  const consultantTombstone = await pool.query(
+    'SELECT full_name,status,deleted_at FROM users WHERE id=$1',
+    [consultantId]
+  );
+  assert.equal(consultantTombstone.rows[0].full_name, 'Удалённый профиль');
+  assert.equal(consultantTombstone.rows[0].status, 'SUSPENDED');
+  assert.ok(consultantTombstone.rows[0].deleted_at);
+  const requestAfterProfessionalDelete = await api('/api/requests', 'GET', undefined, clientToken);
+  const retainedOrder = requestAfterProfessionalDelete.body.requests.find((item) => item.id === requestId);
+  assert.ok(retainedOrder, 'client keeps the order history after professional deletes their account');
+  assert.equal(retainedOrder.status, 'CANCELLED');
+  assert.ok(retainedOrder.assigned_consultant_deleted_at);
+  assert.match(retainedOrder.cancellation_reason, /Исполнитель удалил профиль/);
+
+  // Chamber deletion keeps an anonymized chamber marker visible but detaches its members.
+  const deletedChamber = await api('/api/account', 'DELETE', { password }, selfChamberToken);
+  assert.equal(deletedChamber.status, 200);
+  const chamberTombstone = await pool.query(
+    'SELECT name,status,deleted_at,phone,email,registry_number FROM chambers WHERE id=$1',
+    [selfChamberId]
+  );
+  assert.equal(chamberTombstone.rows[0].name, 'Профиль палаты удалён');
+  assert.equal(chamberTombstone.rows[0].status, 'INACTIVE');
+  assert.ok(chamberTombstone.rows[0].deleted_at);
+  assert.equal(chamberTombstone.rows[0].phone, null);
+  assert.equal(chamberTombstone.rows[0].email, null);
+  assert.equal(chamberTombstone.rows[0].registry_number, null);
+  const visibleChambers = await api('/api/chambers');
+  assert.ok(visibleChambers.body.chambers.some((item) => item.id === selfChamberId && item.deleted_at));
+  const memberAfterChamberDelete = await api('/api/auth/me', 'GET', undefined, independentConsultantToken);
+  assert.equal(memberAfterChamberDelete.body.user.consultant_chamber_id, null);
+  assert.equal(memberAfterChamberDelete.body.user.membership_status, 'NONE');
+
+  // Client deletion clears owned requests/documents/messages and leaves only a tombstone for other users.
+  const clientToIndependentChat = await api('/api/direct-chats', 'POST', {
+    consultantId: independentConsultant.body.user.id
+  }, clientToken);
+  assert.equal(clientToIndependentChat.status, 201);
+  const clientToIndependentChatId = clientToIndependentChat.body.conversation.id;
+  const clientMessage = await api('/api/direct-chats/' + clientToIndependentChatId + '/messages', 'POST', {
+    body: 'Проверка удаления личной переписки клиента.'
+  }, clientToken);
+  assert.equal(clientMessage.status, 201);
+
+  const deletedClient = await api('/api/account', 'DELETE', { password }, clientToken);
+  assert.equal(deletedClient.status, 200);
+  assert.ok(deletedClient.body.deletedAt);
+  const clientTombstone = await pool.query(
+    'SELECT full_name,phone,status,deleted_at FROM users WHERE id=$1',
+    [clientId]
+  );
+  assert.equal(clientTombstone.rows[0].full_name, 'Удалённый профиль');
+  assert.equal(clientTombstone.rows[0].status, 'SUSPENDED');
+  assert.ok(clientTombstone.rows[0].deleted_at);
+  const clientProfileDocs = await pool.query(
+    "SELECT id FROM profile_documents WHERE uploaded_by=$1 OR owner_id=$1",
+    [clientId]
+  );
+  assert.equal(clientProfileDocs.rowCount, 0);
+  const clientRequestsRemoved = await pool.query('SELECT id FROM service_requests WHERE client_id=$1', [clientId]);
+  assert.equal(clientRequestsRemoved.rowCount, 0);
+  const clientPushTokensRemoved = await pool.query('SELECT id FROM push_tokens WHERE user_id=$1', [clientId]);
+  assert.equal(clientPushTokensRemoved.rowCount, 0);
+  const clientConversationSeenByProfessional = await api('/api/direct-chats', 'GET', undefined, independentConsultantToken);
+  const clientTombstoneChat = clientConversationSeenByProfessional.body.conversations.find((item) => item.id === clientToIndependentChatId);
+  assert.ok(clientTombstoneChat);
+  assert.equal(clientTombstoneChat.other_name, 'Удалённый профиль');
+  assert.equal(clientTombstoneChat.other_role, 'CLIENT');
+  assert.ok(clientTombstoneChat.other_deleted_at);
+  const clientChatMessagesAfterDelete = await api('/api/direct-chats/' + clientToIndependentChatId + '/messages', 'GET', undefined, independentConsultantToken);
+  assert.equal(clientChatMessagesAfterDelete.status, 200);
+  assert.equal(clientChatMessagesAfterDelete.body.messages.length, 0);
+
 });
