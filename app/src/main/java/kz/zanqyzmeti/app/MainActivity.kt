@@ -2769,6 +2769,15 @@ private fun RequestCard(
             Spacer(Modifier.height(6.dp))
             Text("Бюджет: ${item.money("budget_min")} — ${item.money("budget_max")}", color = Navy, fontWeight = FontWeight.Medium, fontSize = 12.sp)
             Text("Регион: ${item.optString("region", "Не указан")}", color = Color.Gray, fontSize = 12.sp)
+            val assignedProfessionalDeletedAt = item.optString("assigned_consultant_deleted_at")
+            if (role == "CLIENT" && assignedProfessionalDeletedAt.isNotBlank() && assignedProfessionalDeletedAt != "null") {
+                Text(
+                    "Профиль выбранного специалиста удалён · ${formatTimestamp(assignedProfessionalDeletedAt)}",
+                    color = Red,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp
+                )
+            }
             if (item.optString("status") == "CANCELLED" && item.optString("cancellation_reason").isNotBlank()) {
                 Text("Причина закрытия: ${item.optString("cancellation_reason")}", color = Red, fontSize = 11.sp)
             }
@@ -2827,7 +2836,12 @@ private fun RequestCard(
                     OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("Оценить клиента") }
                 }
             } else if (role in listOf("CONSULTANT", "ADVOCATE") && item.optString("status") == "CANCELLED") {
-                Text("Заявка закрыта клиентом до согласования договора.", color = Red, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(
+                    if (item.optString("cancellation_reason").contains("Исполнитель удалил профиль", ignoreCase = true))
+                        "Заказ закрыт: исполнитель удалил профиль."
+                    else "Заявка закрыта клиентом до согласования договора.",
+                    color = Red, fontWeight = FontWeight.Bold, fontSize = 12.sp
+                )
             } else if (role in listOf("CONSULTANT", "ADVOCATE")) {
                 Button(onClick = onPropose, modifier = Modifier.fillMaxWidth(),
                     enabled = item.optString("status") == "OPEN" && !item.optBoolean("my_proposal")) {
