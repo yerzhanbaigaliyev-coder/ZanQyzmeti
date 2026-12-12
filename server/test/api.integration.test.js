@@ -356,6 +356,36 @@ test('client-to-consultant workflow routes a complaint to the assigned chamber',
   assert.equal(visibleRequests.status, 200);
   assert.equal(visibleRequests.body.requests.length, 1);
 
+  // A client can assign a new order directly to a verified, available specialist without publishing an open request.
+  const makeAvailable = await api('/api/consultants/me', 'PUT', { publicStatus: 'AVAILABLE' }, consultantToken);
+  assert.equal(makeAvailable.status, 200);
+  const directOrder = await api('/api/consultants/' + consultantId + '/orders', 'POST', {
+    title: 'Direct order from the professionals directory',
+    description: 'Please prepare a legal review of the documents and explain the next steps for this matter.',
+    category: 'Civil law',
+    budgetMin: 7000,
+    budgetMax: 30000,
+    region: 'Astana',
+    serviceFormat: 'ONLINE'
+  }, clientToken);
+  assert.equal(directOrder.status, 201);
+  assert.equal(directOrder.body.request.status, 'ASSIGNED');
+  assert.equal(directOrder.body.request.assigned_consultant_id, consultantId);
+  const directOrderProposals = await api('/api/requests/' + directOrder.body.request.id + '/proposals', 'GET', undefined, clientToken);
+  assert.equal(directOrderProposals.status, 200);
+  assert.equal(directOrderProposals.body.proposals.length, 0,
+    'a direct order must not need a proposal or publication in the open marketplace');
+  const consultantOrders = await api('/api/requests', 'GET', undefined, consultantToken);
+  assert.ok(consultantOrders.body.requests.some((item) => item.id === directOrder.body.request.id));
+  const clientOrders = await api('/api/requests', 'GET', undefined, clientToken);
+  assert.ok(clientOrders.body.requests.some((item) => item.id === directOrder.body.request.id && item.status === 'ASSIGNED'));
+  const professionalCannotCreateDirectOrders = await api('/api/consultants/' + consultantId + '/orders', 'POST', {
+    title: 'Invalid order from a professional account',
+    description: 'This request must be rejected because the caller is not a client account.',
+    category: 'Civil law'
+  }, consultantToken);
+  assert.equal(professionalCannotCreateDirectOrders.status, 403);
+
   // A request without an accepted proposal can be removed from the client's list.
   const unacceptedRequest = await api('/api/requests', 'POST', {
     title: 'Request to remove before acceptance',
